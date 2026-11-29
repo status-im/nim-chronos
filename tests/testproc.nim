@@ -74,6 +74,7 @@ suite "Asynchronous process management test suite":
           res == item
           process.peekExitCode().tryGet() == item
           process.running().tryGet() == false
+          (await process.waitForExit(InfiniteDuration)) == item
       finally:
         await process.closeWait()
 
@@ -443,6 +444,7 @@ suite "Asynchronous process management test suite":
         ("tests/testproc.sh", "timeout10", 137) # 128 + SIGKILL
     let process = await startProcess(command[0], arguments = @[command[1]])
     try:
+      check process.peekExitCode().tryGet() == -1
       let resFut = process.waitForExit(InfiniteDuration)
       check process.kill().isOk()
       let res = await resFut
