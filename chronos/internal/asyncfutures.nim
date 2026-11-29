@@ -145,6 +145,8 @@ when chronosFutureTracking:
     if future == futureList.head: futureList.head = future.next
     if not(isNil(future.next)): future.next.internalPrev = future.prev
     if not(isNil(future.prev)): future.prev.internalNext = future.next
+    future.internalNext = nil
+    future.internalPrev = nil
     futureList.count.dec()
 
   proc scheduleDestructor(future: FutureBase) {.inline.} =
