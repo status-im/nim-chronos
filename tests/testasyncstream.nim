@@ -1643,6 +1643,39 @@ suite "AsyncStream/BoundedStream":
         await(boundaryTest(BoundaryEmpty, itemSize,
                              @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp))
 
+  asyncTest "BoundedStream(boundary) small buffer test":
+    proc serveClient(server: StreamServer,
+                     transp: StreamTransport) {.async: (raises: []).} =
+      try:
+        var wstream = newAsyncStreamWriter(transp)
+        await wstream.write("-A--B---C")
+        await wstream.finish()
+        await wstream.closeWait()
+        await transp.closeWait()
+        server.stop()
+        server.close()
+      except CatchableError as exc:
+        raiseAssert exc.msg
+
+    var server = createStreamServer(initTAddress("127.0.0.1:0"),
+                                    serveClient, {ReuseAddr})
+    server.start()
+    var transp = await connect(server.localAddress())
+    var rstream = newAsyncStreamReader(transp)
+    var rstream2 = newBoundedStreamReader(rstream, @[0x2D'u8, 0x2D'u8, 0x2D'u8])
+    var buffer = [0xFF'u8, 0xFF'u8, 0xFF'u8, 0xFF'u8]
+    let
+      n = await rstream2.readOnce(addr buffer[0], 1)
+      rest = await rstream2.read()
+    check:
+      n == 1
+      buffer == [byte('-'), 0xFF'u8, 0xFF'u8, 0xFF'u8]
+      rest == "A--B".toBytes()
+    await rstream2.closeWait()
+    await rstream.closeWait()
+    await transp.closeWait()
+    await server.join()
+
   asyncTest "read small chunks":
     proc checkVector(inputstr: seq[byte],
                      writeChunkSize: int,
