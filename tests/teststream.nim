@@ -1622,6 +1622,24 @@ suite "Stream Transport test suite":
     server3.stop()
     await server3.closeWait()
 
+  asyncTest "[IP] createStreamServer(sock) failure test":
+    when defined(windows):
+      skip()
+    else:
+      let
+        server = createStreamServer(initTAddress("127.0.0.1:0"))
+        res = createAsyncSocket2(Domain.AF_INET, SockType.SOCK_STREAM,
+                                 Protocol.IPPROTO_TCP)
+      check:
+        res.isOk()
+        unregister2(res.get()).isOk()
+      expect(TransportOsError):
+        discard createStreamServer(server.localAddress(), sock = res.get())
+      let server2 = createStreamServer(initTAddress("127.0.0.1:0"),
+                                       sock = res.get())
+      await server2.closeWait()
+      await server.closeWait()
+
   asyncTest "[IP] write() cancellation leaks test":
     const MessageSize = 1234 * 1024
     var messages: seq[seq[byte]]

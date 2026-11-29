@@ -1838,7 +1838,7 @@ else:
                 trackCounter(StreamTransportTrackerName)
                 retFuture.complete(ntransp)
               else:
-                discard closeFd(cint(sock))
+                discard unregisterAndCloseFd(sock)
                 let errorMsg = osErrorMsg(res.error())
                 retFuture.fail(getConnectionAbortedError(errorMsg))
             else:
@@ -2098,8 +2098,6 @@ proc createStreamServer*(host: TransportAddress,
         else:
           setDescriptorFlags(cint(sock), true, true).isOkOr:
             raiseTransportOsError(error)
-          register2(sock).isOkOr:
-            raiseTransportOsError(error)
           sock
 
       if host.family in {AddressFamily.IPv4, AddressFamily.IPv6}:
@@ -2125,7 +2123,7 @@ proc createStreamServer*(host: TransportAddress,
         # IPV6_V6ONLY
         if sock == asyncInvalidSocket:
           setDualstack(sockres, host.family, dualstack).isOkOr:
-            discard closeFd(SocketHandle(sockres))
+            discard unregisterAndCloseFd(sockres)
             raiseTransportOsError(error)
         else:
           setDualstack(sockres, dualstack).isOkOr:
@@ -2169,6 +2167,10 @@ proc createStreamServer*(host: TransportAddress,
         if sock == asyncInvalidSocket:
           discard unregisterAndCloseFd(sockres)
         raiseTransportOsError(err)
+
+      if sock != asyncInvalidSocket:
+        register2(sock).isOkOr:
+          raiseTransportOsError(error)
 
       (sockres, laddress, flagres)
 
