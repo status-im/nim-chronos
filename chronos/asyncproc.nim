@@ -985,7 +985,7 @@ else:
       timer: TimerCallback = nil
 
     if p.exitStatus.isSome():
-      retFuture.complete(p.exitStatus.get())
+      retFuture.complete(exitStatusLikeShell(p.exitStatus.get()))
       return retFuture
 
     if timeout == ZeroDuration:
@@ -1086,7 +1086,10 @@ else:
 
   proc peekExitCode(p: AsyncProcessRef): AsyncProcessResult[int] =
     let res = ? p.peekProcessExitCode()
-    ok(exitStatusLikeShell(res))
+    if res == -1:
+      ok(-1)
+    else:
+      ok(exitStatusLikeShell(res))
 
 proc createPipe(kind: StandardKind
                ): Result[tuple[read: AsyncFD, write: AsyncFD], OSErrorCode] =
