@@ -1418,7 +1418,7 @@ else:
         vector.size += nbytes
 
         if res >= 0:
-          if cast[int](vector.buf) == nbytes:
+          if cast[int](vector.buf) == nbytes or nbytes == 0:
             if not(vector.writer.finished()):
               vector.writer.complete(vector.size)
           else:

@@ -860,6 +860,24 @@ suite "Stream Transport test suite":
           skip()
         else:
           check await(testSendFile(addresses[i])) == FilesCount
+
+    asyncTest prefixes[i] & "writeFile() past end of file test":
+      when defined(windows) or defined(emscripten) or (sizeof(int) == 4):
+        skip()
+      else:
+        let
+          server = createStreamServer(address, flags = {ReuseAddr})
+          fhandle = open(filesTestName())
+          handle = int(getFileHandle(fhandle))
+          offset = uint(getFileSize(fhandle)) - 1
+          transp = await connect(server.local)
+          peer = await server.accept()
+        check (await transp.writeFile(handle, offset, 2)) == 1
+        close(fhandle)
+        await transp.closeWait()
+        await peer.closeWait()
+        await server.closeWait()
+
     asyncTest prefixes[i] & "Connection refused test":
       proc testConnectionRefused(address: TransportAddress): Future[bool] {.async.} =
         try:
