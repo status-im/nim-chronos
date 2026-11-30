@@ -562,8 +562,6 @@ else:
       else:
         setDescriptorBlocking(SocketHandle(sock), false).isOkOr:
           raiseTransportOsError(error)
-        register2(sock).isOkOr:
-          raiseTransportOsError(error)
         sock
 
     ## Apply ServerFlags here
@@ -641,6 +639,10 @@ else:
         raiseTransportOsError(err)
       res.remote = remoteAddress
 
+    if sock != asyncInvalidSocket:
+      register2(sock).isOkOr:
+        raiseTransportOsError(error)
+
     res.fd = localSock
     res.function = cbproc
     res.buffer = newSeq[byte](bufferSize)
@@ -653,8 +655,14 @@ else:
     # Start tracking transport
     trackCounter(DgramTransportTrackerName)
     if NoAutoRead notin flags:
-      let rres = res.resumeRead()
-      if rres.isErr(): raiseTransportOsError(rres.error())
+      res.resumeRead().isOkOr:
+        untrackCounter(DgramTransportTrackerName)
+        GC_unref(res)
+        if sock == asyncInvalidSocket:
+          discard unregisterAndCloseFd(localSock)
+        else:
+          discard unregister2(localSock)
+        raiseTransportOsError(error)
     res
 
 proc close*(transp: DatagramTransport) =

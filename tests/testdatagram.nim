@@ -911,6 +911,31 @@ suite "Datagram Transport test suite":
           (await performAutoAddressTest(Port(30231), AddressFamily.IPv4)) ==
             true
 
+  asyncTest "[IP] newDatagramTransport(sock) failure test":
+    when defined(windows):
+      skip()
+    else:
+      proc clientMark(transp: DatagramTransport,
+                      raddr: TransportAddress): Future[void] {.
+          async: (raises: []).} =
+        discard
+      let
+        dgram = newDatagramTransport(clientMark,
+                                     local = initTAddress("127.0.0.1:0"))
+        res = createAsyncSocket2(Domain.AF_INET, SockType.SOCK_DGRAM,
+                                 Protocol.IPPROTO_UDP)
+      check:
+        res.isOk()
+        unregister2(res.get()).isOk()
+      expect(TransportOsError):
+        discard newDatagramTransport(clientMark, local = dgram.localAddress(),
+                                     sock = res.get())
+      let dgram2 = newDatagramTransport(clientMark,
+                                        local = initTAddress("127.0.0.1:0"),
+                                        sock = res.get())
+      await dgram2.closeWait()
+      await dgram.closeWait()
+
   asyncTest "[IP] 0-size UDP datagram size test":
     var
       pcheck1 = true
