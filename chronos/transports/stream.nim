@@ -325,16 +325,15 @@ when defined(windows):
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      # This conversion to `int` safe, because its impossible
-                      # to call write() with size bigger than `int`.
-                      vector.writer.complete(int(transp.wwsabuf.len))
+                      vector.writer.complete(vector.size)
                 else:
+                  vector.size += int(bytesCount)
                   if uint(bytesCount) < getFileSize(vector):
                     vector.shiftVectorFile(bytesCount)
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      vector.writer.complete(int(getFileSize(vector)))
+                      vector.writer.complete(vector.size)
               elif transp.kind == TransportKind.Pipe:
                 if vector.kind == VectorKind.DataBuffer:
                   if bytesCount < transp.wwsabuf.len:
@@ -342,9 +341,7 @@ when defined(windows):
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      # This conversion to `int` safe, because its impossible
-                      # to call write() with size bigger than `int`.
-                      vector.writer.complete(int(transp.wwsabuf.len))
+                      vector.writer.complete(vector.size)
           of ERROR_OPERATION_ABORTED:
             # CancelIO() interrupt
             if not(transp.closed()):
