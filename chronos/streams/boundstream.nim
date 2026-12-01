@@ -34,6 +34,10 @@ type
     cmpop: BoundCmp
     bstate: int
       # the number of boundary bytes that been matched so far
+    bflush: int
+      # the number of them that are data and still have to be handed out
+    bbyte: Opt[byte]
+      # the byte after them, if it did not fit into the buffer either
 
   BoundedStreamWriter* = ref object of AsyncStreamWriter
     boundSize: uint64
@@ -68,13 +72,29 @@ proc readUntilBoundary(
   var k = 0
   var pbuffer = cast[ptr UncheckedArray[byte]](pbytes)
 
+  template flush() =
+    while rstream.bflush > 0 and k < nbytes:
+      pbuffer[k] = rstream.boundary[rstream.bstate - rstream.bflush]
+      inc(k)
+      dec(rstream.bflush)
+    if rstream.bflush == 0:
+      rstream.bstate = 0
+
+  if rstream.bflush > 0 or rstream.bbyte.isSome():
+    flush()
+    if rstream.bflush == 0 and k < nbytes:
+      rstream.bbyte.isErrOr:
+        pbuffer[k] = value
+        inc(k)
+        rstream.bbyte = Opt.none(byte)
+    return k
+
   proc predicateSep(data: openArray[byte]): tuple[consumed: int, done: bool] =
     if len(data) == 0:
       if rstream.bstate < rstream.boundary.len:
-        for c in rstream.boundary.toOpenArray(0, rstream.bstate - 1):
-          # Since we didn't match a full separator ..
-          pbuffer[k] = c
-          inc(k)
+        # Since we didn't match a full separator ..
+        rstream.bflush = rstream.bstate
+        flush()
       (0, true)
     else:
       var index = 0
@@ -92,13 +112,17 @@ proc readUntilBoundary(
               rstream.bstate = 0
             return (index, true)
         else:
-          for c in rstream.boundary.toOpenArray(0, rstream.bstate - 1):
-            pbuffer[k] = c
+          if rstream.bstate > 0:
+            rstream.bflush = rstream.bstate
+            flush()
+            if k < nbytes:
+              pbuffer[k] = ch
+              inc(k)
+            else:
+              rstream.bbyte = Opt.some(ch)
+          else:
+            pbuffer[k] = ch
             inc(k)
-          rstream.bstate = 0
-
-          pbuffer[k] = ch
-          inc(k)
 
           if k >= nbytes:
             return (index, true)
