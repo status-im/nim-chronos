@@ -132,12 +132,9 @@ suite "Asynchronous timers & steps test suite":
       await workerFut.cancelAndWait()
 
     proc worker() {.async.} =
-      try:
-        await gate
-        await sleepAsync(NextTimerSleep)
-        slept = true
-      except CancelledError:
-        discard
+      await gate
+      await sleepAsync(NextTimerSleep)
+      slept = true
 
     let cancelFut = cancelWorker()
     workerFut = worker()
@@ -147,5 +144,5 @@ suite "Asynchronous timers & steps test suite":
       poll()
 
     check:
-      workerFut.finished
+      workerFut.cancelled
       not slept
