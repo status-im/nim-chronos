@@ -1456,6 +1456,23 @@ proc finish*(response: HttpClientResponseRef) {.
     response.state = HttpReqRespState.Finished
     response.setDuration()
 
+proc raiseHttpReadLimitError(response: HttpClientResponseRef) {.
+     noinline, noreturn, raises: [HttpReadLimitError].} =
+  let error = newException(HttpReadLimitError,
+                           "Size of response body exceeded maximum size")
+  response.setError(error)
+  raise error
+
+proc getBodyLimit(response: HttpClientResponseRef): int {.
+     raises: [HttpReadLimitError].} =
+  let limit =
+    if response.maxResponseBodySize >= 0: response.maxResponseBodySize
+    else: high(int)
+  if (response.bodyFlag == HttpClientBodyFlag.Sized) and
+      (response.contentLength > uint64(limit)):
+    raiseHttpReadLimitError(response)
+  limit
+
 proc getBodyBytes*(response: HttpClientResponseRef,
                    nbytes: int): Future[seq[byte]] {.
      async: (raises: [CancelledError, HttpError]).} =
@@ -1466,23 +1483,16 @@ proc getBodyBytes*(response: HttpClientResponseRef,
   ## ``maxResponseBodySize``.
   ##
   ## Note: This procedure performs automatic finishing for ``response``.
-  let limit =
-    if response.maxResponseBodySize >= 0: response.maxResponseBodySize
-    else: high(int)
-  if (response.bodyFlag == HttpClientBodyFlag.Sized) and
-      (response.contentLength > uint64(limit)):
-    let error = newException(HttpReadLimitError,
-                             "Size of response body exceeded maximum size")
-    response.setError(error)
-    raise error
-
-  let nbytes =
-    if (response.bodyFlag == HttpClientBodyFlag.Sized) or (limit == high(int)):
-      nbytes
-    elif nbytes <= 0:
-      limit + 1  # + 1 to detect when limit is exceeded
-    else:
-      min(nbytes, limit + 1)
+  let
+    limit = response.getBodyLimit()
+    nbytes =
+      if (response.bodyFlag == HttpClientBodyFlag.Sized) or
+          (limit == high(int)):
+        nbytes
+      elif nbytes <= 0:
+        limit + 1  # + 1 to detect when limit is exceeded
+      else:
+        min(nbytes, limit + 1)
 
   var reader = response.getBodyReader()
   try:
@@ -1490,10 +1500,7 @@ proc getBodyBytes*(response: HttpClientResponseRef,
     await reader.closeWait()
     reader = nil
     if len(data) > limit:
-      let error = newException(HttpReadLimitError,
-                               "Size of response body exceeded maximum size")
-      response.setError(error)
-      raise error
+      raiseHttpReadLimitError(response)
     await response.finish()
     data
   except CancelledError as exc:
@@ -1522,12 +1529,19 @@ proc consumeBody*(response: HttpClientResponseRef): Future[int] {.
      async: (raises: [CancelledError, HttpError]).} =
   ## Consume/discard response and return number of bytes consumed.
   ##
+  ## Raises ``HttpReadLimitError`` if response body is larger than request's
+  ## ``maxResponseBodySize``.
+  ##
   ## Note: This procedure performs automatic finishing for ``response``.
+  let limit = response.getBodyLimit()
   var reader = response.getBodyReader()
   try:
-    let res = await reader.consume()
+    let res = await reader.consume(
+      if limit == high(int): 0
+      else: limit + 1)  # + 1 to detect when limit is exceeded
     await reader.closeWait()
     reader = nil
+    if res > limit: raiseHttpReadLimitError(response)
     await response.finish()
     res
   except CancelledError as exc:

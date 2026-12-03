@@ -384,6 +384,16 @@ suite "HTTP client testing suite":
         inc(counter)
       await response.closeWait()
       await req.closeWait()
+      let
+        req2 = HttpClientRequestRef.new(
+          session, ha, maxResponseBodySize = item[2] - 1)
+        response2 = await req2.send()
+      try:
+        discard await response2.consumeBody()
+      except HttpReadLimitError:
+        inc(counter)
+      await response2.closeWait()
+      await req2.closeWait()
     await session.closeWait()
 
     await server.stop()
@@ -1398,10 +1408,10 @@ suite "HTTP client testing suite":
     check (await testMethods(true)) == 18
 
   asyncTest "HTTP client response streaming test":
-    check (await testResponseStreamReadingTest(false)) == 24
+    check (await testResponseStreamReadingTest(false)) == 28
 
   asyncTest "HTTP(S) client response streaming test":
-    check (await testResponseStreamReadingTest(true)) == 24
+    check (await testResponseStreamReadingTest(true)) == 28
 
   asyncTest "HTTP client (size) request streaming test":
     check (await testRequestSizeStreamWritingTest(false)) == 2
