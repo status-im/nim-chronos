@@ -140,6 +140,13 @@ proc closed*(transp: DatagramTransport): bool {.inline.} =
   ## Returns ``true`` if transport in closed state.
   TransportState.Closed in transp.state
 
+proc failPendingWriteQueue(queue: var Deque[GramVector],
+                           error: ref TransportError) {.inline.} =
+  for vector in queue:
+    if not(vector.writer.finished()):
+      vector.writer.fail(error)
+  queue.reset()
+
 template setReadError(t, e: untyped) =
   (t).state.incl(ReadError)
   (t).error = getTransportOsError(e)
@@ -175,6 +182,10 @@ when defined(windows):
           transp.state.incl(WriteError)
           if not(vector.writer.finished()):
             vector.writer.fail(getTransportOsError(err))
+      elif TransportState.Closed in transp.state:
+        transp.state.incl({WritePaused})
+        let error = getTransportUseClosedError()
+        failPendingWriteQueue(transp.queue, error)
       else:
         ## Initiation
         let vector = transp.queue.popFirst()
@@ -491,6 +502,9 @@ else:
       return
     if TransportState.Closed in transp.state:
       transp.state.incl({WritePaused})
+      if transp.queue.len > 0:
+        let error = getTransportUseClosedError()
+        failPendingWriteQueue(transp.queue, error)
     else:
       while len(transp.queue) > 0:
         let vector = transp.queue.popFirst()
