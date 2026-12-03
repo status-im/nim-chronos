@@ -325,16 +325,15 @@ when defined(windows):
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      # This conversion to `int` safe, because its impossible
-                      # to call write() with size bigger than `int`.
-                      vector.writer.complete(int(transp.wwsabuf.len))
+                      vector.writer.complete(vector.size)
                 else:
+                  vector.size += int(bytesCount)
                   if uint(bytesCount) < getFileSize(vector):
                     vector.shiftVectorFile(bytesCount)
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      vector.writer.complete(int(getFileSize(vector)))
+                      vector.writer.complete(vector.size)
               elif transp.kind == TransportKind.Pipe:
                 if vector.kind == VectorKind.DataBuffer:
                   if bytesCount < transp.wwsabuf.len:
@@ -342,9 +341,7 @@ when defined(windows):
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      # This conversion to `int` safe, because its impossible
-                      # to call write() with size bigger than `int`.
-                      vector.writer.complete(int(transp.wwsabuf.len))
+                      vector.writer.complete(vector.size)
           of ERROR_OPERATION_ABORTED:
             # CancelIO() interrupt
             if not(transp.closed()):
@@ -822,9 +819,8 @@ when defined(windows):
       # For some reason Nim compiler does not detect `pipeHandle` usage in
       # pipeContinuation() procedure, so we marking it as {.used.} here.
       var pipeHandle {.used.} = INVALID_HANDLE_VALUE
-      var pipeContinuation: proc (udata: pointer) {.gcsafe, raises: [].}
 
-      pipeContinuation = proc (udata: pointer) {.gcsafe, raises: [].} =
+      proc pipeContinuation(udata: pointer) {.gcsafe, raises: [].} =
         # Continue only if `retFuture` is not cancelled.
         if not(retFuture.finished()):
           let
@@ -1428,7 +1424,7 @@ else:
         vector.size += nbytes
 
         if res >= 0:
-          if cast[int](vector.buf) == nbytes:
+          if cast[int](vector.buf) == nbytes or nbytes == 0:
             if not(vector.writer.finished()):
               vector.writer.complete(vector.size)
           else:
@@ -1845,7 +1841,7 @@ else:
                 trackCounter(StreamTransportTrackerName)
                 retFuture.complete(ntransp)
               else:
-                discard closeFd(cint(sock))
+                discard unregisterAndCloseFd(sock)
                 let errorMsg = osErrorMsg(res.error())
                 retFuture.fail(getConnectionAbortedError(errorMsg))
             else:
@@ -2105,8 +2101,6 @@ proc createStreamServer*(host: TransportAddress,
         else:
           setDescriptorFlags(cint(sock), true, true).isOkOr:
             raiseTransportOsError(error)
-          register2(sock).isOkOr:
-            raiseTransportOsError(error)
           sock
 
       if host.family in {AddressFamily.IPv4, AddressFamily.IPv6}:
@@ -2132,7 +2126,7 @@ proc createStreamServer*(host: TransportAddress,
         # IPV6_V6ONLY
         if sock == asyncInvalidSocket:
           setDualstack(sockres, host.family, dualstack).isOkOr:
-            discard closeFd(SocketHandle(sockres))
+            discard unregisterAndCloseFd(sockres)
             raiseTransportOsError(error)
         else:
           setDualstack(sockres, dualstack).isOkOr:
@@ -2176,6 +2170,10 @@ proc createStreamServer*(host: TransportAddress,
         if sock == asyncInvalidSocket:
           discard unregisterAndCloseFd(sockres)
         raiseTransportOsError(err)
+
+      if sock != asyncInvalidSocket:
+        register2(sock).isOkOr:
+          raiseTransportOsError(error)
 
       (sockres, laddress, flagres)
 

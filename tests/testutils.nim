@@ -64,6 +64,19 @@ suite "Asynchronous utilities test suite":
     else:
       skip()
 
+  test "FutureList finished future release test":
+    when chronosFutureTracking:
+      proc keepFinished() {.async.} =
+        let fut = sleepAsync(1.milliseconds)
+        await fut
+        for i in 0 ..< 3000:
+          await sleepAsync(0.milliseconds)
+
+      waitFor keepFinished()
+      check pendingFuturesCount() == 0'u
+    else:
+      skip()
+
   test "FutureList async procedure test":
     when chronosFutureTracking:
       proc simpleProc() {.async.} =

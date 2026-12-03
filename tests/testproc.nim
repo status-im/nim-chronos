@@ -11,7 +11,7 @@ import ".."/chronos/unittest2/asynctests
 import ".."/chronos/asyncproc
 
 when defined(posix):
-  from ".."/chronos/osdefs import SIGKILL
+  from ".."/chronos/osdefs import SIGKILL, SIGPIPE, kill
 
 when not defined(windows):
   proc getCurrentFD(): int =
@@ -74,6 +74,7 @@ suite "Asynchronous process management test suite":
           res == item
           process.peekExitCode().tryGet() == item
           process.running().tryGet() == false
+          (await process.waitForExit(InfiniteDuration)) == item
       finally:
         await process.closeWait()
 
@@ -301,6 +302,23 @@ suite "Asynchronous process management test suite":
     finally:
       await process.closeWait()
 
+  asyncTest "waitForExit() with stopped process test":
+    when defined(windows):
+      skip()
+    else:
+      let
+        options = {AsyncProcessOption.EvalCommand}
+        command = "(sleep 4; kill -CONT $$) & sleep 1; kill -STOP $$; exit 3"
+        process = await startProcess(command, options = options)
+      try:
+        let resFut = process.waitForExit(InfiniteDuration)
+        await sleepAsync(2.seconds)
+        check not(resFut.finished())
+        let res = await resFut
+        check res == 3
+      finally:
+        await process.closeWait()
+
   asyncTest "Child process environment test":
     let command =
       when defined(windows):
@@ -443,6 +461,7 @@ suite "Asynchronous process management test suite":
         ("tests/testproc.sh", "timeout10", 137) # 128 + SIGKILL
     let process = await startProcess(command[0], arguments = @[command[1]])
     try:
+      check process.peekExitCode().tryGet() == -1
       let resFut = process.waitForExit(InfiniteDuration)
       check process.kill().isOk()
       let res = await resFut
@@ -494,6 +513,37 @@ suite "Asynchronous process management test suite":
         let exitCode = await process.killAndWaitForExit(10.seconds)
         check exitCode == command[2]
       finally:
+        await process.closeWait()
+
+  asyncTest "Child process does not inherit blocked signals test":
+    when defined(windows):
+      skip()
+    else:
+      let watching = waitSignal(int(SIGTERM))
+      let process = await startProcess("sleep", arguments = @["30"],
+                                       options = {AsyncProcessOption.UsePath})
+      try:
+        let exitCode = await process.terminateAndWaitForExit(10.seconds)
+        check exitCode == 128 + int(SIGTERM)
+      finally:
+        if process.running().valueOr(false):
+          discard await process.killAndWaitForExit(10.seconds)
+        await process.closeWait()
+        await watching.cancelAndWait()
+
+  asyncTest "Child process does not inherit ignored signals test":
+    when defined(windows):
+      skip()
+    else:
+      let process = await startProcess("sleep", arguments = @["30"],
+                                       options = {AsyncProcessOption.UsePath})
+      try:
+        check kill(cint(process.processId()), cint(SIGPIPE)) == 0
+        let exitCode = await process.waitForExit(10.seconds)
+        check exitCode == 128 + int(SIGPIPE)
+      finally:
+        if process.running().valueOr(false):
+          discard await process.killAndWaitForExit(10.seconds)
         await process.closeWait()
 
   test "File descriptors leaks test":

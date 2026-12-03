@@ -860,6 +860,24 @@ suite "Stream Transport test suite":
           skip()
         else:
           check await(testSendFile(addresses[i])) == FilesCount
+
+    asyncTest prefixes[i] & "writeFile() past end of file test":
+      when defined(windows) or defined(emscripten) or (sizeof(int) == 4):
+        skip()
+      else:
+        let
+          server = createStreamServer(address, flags = {ReuseAddr})
+          fhandle = open(filesTestName())
+          handle = int(getFileHandle(fhandle))
+          offset = uint(getFileSize(fhandle)) - 1
+          transp = await connect(server.local)
+          peer = await server.accept()
+        check (await transp.writeFile(handle, offset, 2)) == 1
+        close(fhandle)
+        await transp.closeWait()
+        await peer.closeWait()
+        await server.closeWait()
+
     asyncTest prefixes[i] & "Connection refused test":
       proc testConnectionRefused(address: TransportAddress): Future[bool] {.async.} =
         try:
@@ -1621,6 +1639,24 @@ suite "Stream Transport test suite":
 
     server3.stop()
     await server3.closeWait()
+
+  asyncTest "[IP] createStreamServer(sock) failure test":
+    when defined(windows):
+      skip()
+    else:
+      let
+        server = createStreamServer(initTAddress("127.0.0.1:0"))
+        res = createAsyncSocket2(Domain.AF_INET, SockType.SOCK_STREAM,
+                                 Protocol.IPPROTO_TCP)
+      check:
+        res.isOk()
+        unregister2(res.get()).isOk()
+      expect(TransportOsError):
+        discard createStreamServer(server.localAddress(), sock = res.get())
+      let server2 = createStreamServer(initTAddress("127.0.0.1:0"),
+                                       sock = res.get())
+      await server2.closeWait()
+      await server.closeWait()
 
   asyncTest "[IP] write() cancellation leaks test":
     const MessageSize = 1234 * 1024
