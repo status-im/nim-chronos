@@ -770,6 +770,14 @@ proc newDatagramTransport*(cbproc: DatagramCallback,
   newDatagramTransportCommon(cbproc, remote, local, sock, flags, udata, child,
                              bufSize, ttl, dualstack)
 
+proc withUserData[T](transp: sink DatagramTransport,
+                     udata: ref T): DatagramTransport =
+  GC_ref(udata)
+  transp.future.addCallback(
+    proc (arg: pointer) {.gcsafe, raises: [].} = GC_unref(cast[ref T](arg)),
+    cast[pointer](udata))
+  transp
+
 proc newDatagramTransport*[T](cbproc: DatagramCallback,
                               udata: ref T,
                               remote: TransportAddress = AnyAddress,
@@ -783,10 +791,9 @@ proc newDatagramTransport*[T](cbproc: DatagramCallback,
                              ): DatagramTransport {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport6*(cbproc: DatagramCallback,
                             remote: TransportAddress = AnyAddress6,
@@ -828,10 +835,9 @@ proc newDatagramTransport6*[T](cbproc: DatagramCallback,
                               ): DatagramTransport {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport*(cbproc: UnsafeDatagramCallback,
                            remote: TransportAddress = AnyAddress,
@@ -875,10 +881,9 @@ proc newDatagramTransport*[T](cbproc: UnsafeDatagramCallback,
     raises: [TransportOsError],
     deprecated: "Callback must not raise exceptions, annotate with {.async: (raises: []).}".} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport6*(cbproc: UnsafeDatagramCallback,
                             remote: TransportAddress = AnyAddress6,
@@ -922,10 +927,9 @@ proc newDatagramTransport6*[T](cbproc: UnsafeDatagramCallback,
     raises: [TransportOsError],
     deprecated: "Callback must not raise exceptions, annotate with {.async: (raises: []).}".} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport*(cbproc: DatagramCallback,
                            localPort: Port,
@@ -994,10 +998,9 @@ proc newDatagramTransport*[T](cbproc: DatagramCallback,
     (localHost, remoteHost) =
       getTransportAddresses(local, remote, localPort, remotePort)
     fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remoteHost, localHost, asyncInvalidSocket,
                              fflags, cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport*[T](cbproc: DatagramCallback,
                               localPort: Port,
