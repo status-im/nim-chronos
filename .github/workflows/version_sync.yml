@@ -34,4 +34,12 @@ jobs:
             exit 1
           fi
 
+          # Chronos releases use even minor versions.
+          minor_version=${package_version#*.}
+          minor_version=${minor_version%%.*}
+          if (( minor_version % 2 != 0 )); then
+            echo "::error file=chronos.nimble::Release version $package_version must have an even minor version"
+            exit 1
+          fi
+
           echo "Versions match: $package_version"
