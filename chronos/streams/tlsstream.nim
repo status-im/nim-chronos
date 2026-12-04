@@ -842,33 +842,8 @@ proc init*(tt: typedesc[TLSSessionCache],
   ## One cached item is near 100 bytes size.
   let rsize = min(size, 4096)
   var res = TLSSessionCache(storage: newSeq[byte](rsize))
-  sslSessionCacheLruInit(addr res.context, addr res.storage[0], rsize)
+  sslSessionCacheLruInit(res.context, addr res.storage[0], rsize)
   res
-
-proc handshake*(rws: SomeTLSStreamType): Future[void] {.
-     async: (raw: true, raises: [CancelledError, AsyncStreamError]).} =
-  ## Wait until initial TLS handshake will be successfully performed.
-  let retFuture = Future[void].Raising([CancelledError, AsyncStreamError])
-                    .init("tlsstream.handshake")
-  when rws is TLSStreamReader:
-    if rws.handshaked:
-      retFuture.complete()
-    else:
-      rws.handshakeFut = retFuture
-      rws.stream.writer.handshakeFut = retFuture
-  elif rws is TLSStreamWriter:
-    if rws.handshaked:
-      retFuture.complete()
-    else:
-      rws.handshakeFut = retFuture
-      rws.stream.reader.handshakeFut = retFuture
-  elif rws is TLSAsyncStream:
-    if rws.reader.handshaked:
-      retFuture.complete()
-    else:
-      rws.reader.handshakeFut = retFuture
-      rws.writer.handshakeFut = retFuture
-  retFuture
 
 proc getSelectedAlpnProtocol*(stream: TLSAsyncStream): string =
   ## Returns the application protocol selected during the TLS handshake
