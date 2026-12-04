@@ -1023,6 +1023,27 @@ suite "Datagram Transport test suite":
       counterM == 100
       counter1 == 100
 
+  asyncTest "[IP] Datagram larger than buffer test":
+    let event = newAsyncEvent()
+    proc client(
+        transp: DatagramTransport,
+        raddr: TransportAddress
+    ): Future[void] {.async: (raises: []).} =
+      event.fire()
+
+    let
+      ta = initTAddress("127.0.0.1:0")
+      dgram1 = newDatagramTransport(client, local = ta)
+      dgram2 = newDatagramTransport(client, local = ta, bufSize = 16)
+      lta2 = dgram2.localAddress()
+    await dgram1.sendTo(lta2, newSeq[byte](32))
+    check await event.wait().withTimeout(1.seconds)
+    event.clear()
+    await dgram1.sendTo(lta2, @[byte 1])
+    check await event.wait().withTimeout(1.seconds)
+
+    await allFutures(dgram1.closeWait(), dgram2.closeWait())
+
   proc performAutoAddressTest2(
     address1: Opt[IpAddress],
     address2: Opt[IpAddress],
