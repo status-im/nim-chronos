@@ -238,6 +238,26 @@ suite "Asynchronous issues test suite":
       when chronosEventEngine != "poll":
         discard osdefs.close(sockets[1])
 
+    asyncTest "Reader notification without datagram [poll()] test":
+      var counter = 0
+      proc client(transp: DatagramTransport,
+                  remote: TransportAddress) {.async: (raises: []).} =
+        inc(counter)
+
+      let
+        ta = initTAddress("127.0.0.1:0")
+        transp1 = newDatagramTransport(client, local = ta)
+        transp2 = newDatagramTransport(
+          client, remote = transp1.localAddress(), local = ta)
+      check osdefs.shutdown(SocketHandle(transp2.fd), SHUT_WR) == 0
+      let sendFut = transp2.send(@[42.byte])
+      await sleepAsync(10.milliseconds)
+      check:
+        counter == 0
+        sendFut.finished()
+
+      await allFutures(transp1.closeWait(), transp2.closeWait())
+
     template runDuplicateReadEventTest(numReadBytes, numWriteBytes: int) =
       var sockets: array[2, cint]
       check:
