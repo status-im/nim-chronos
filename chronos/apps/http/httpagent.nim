@@ -16,7 +16,7 @@ const
     ## Project name string
   ChronosMajor* {.intdefine.}: int = 4
     ## Major number of Chronos' version.
-  ChronosMinor* {.intdefine.}: int = 4
+  ChronosMinor* {.intdefine.}: int = 5
     ## Minor number of Chronos' version.
   ChronosPatch* {.intdefine.}: int = 0
     ## Patch number of Chronos' version.
