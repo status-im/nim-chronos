@@ -486,7 +486,7 @@ proc len*[T](aq: AsyncQueue[T]): int {.inline.} =
 
 proc size*[T](aq: AsyncQueue[T]): int {.inline.} =
   ## Return the maximum number of elements in ``aq``.
-  len(aq.maxsize)
+  aq.maxsize
 
 proc `[]`*[T](aq: AsyncQueue[T], i: Natural) : T {.inline.} =
   ## Access the i-th element of ``aq`` by order from first to last.

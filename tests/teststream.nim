@@ -1640,6 +1640,13 @@ suite "Stream Transport test suite":
     server3.stop()
     await server3.closeWait()
 
+  asyncTest "wrapAsyncSocket() failure test":
+    check:
+      wrapAsyncSocket2(cint(-1)).isErr()
+      wrapAsyncSocket2(osdefs.INVALID_SOCKET).isErr()
+      wrapAsyncSocket(cint(-1)) == asyncInvalidSocket
+      wrapAsyncSocket(osdefs.INVALID_SOCKET) == asyncInvalidSocket
+
   asyncTest "[IP] createStreamServer(sock) failure test":
     when defined(windows):
       skip()

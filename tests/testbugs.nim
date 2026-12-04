@@ -10,7 +10,7 @@ import ../chronos, ../chronos/unittest2/asynctests
 
 when defined(posix):
   import stew/ptrops
-  import ../chronos/[config, osdefs, osutils]
+  import ../chronos/[config, osdefs, osutils, selectors2]
 
 when defined(windows):
   import ../chronos/osdefs
@@ -168,6 +168,27 @@ suite "Asynchronous issues test suite":
       check false
 
   when defined(posix):
+    test "Selector notification test":
+      let
+        selector = newSelector[int]()
+        event = newSelectEvent()
+      var sockets: array[2, cint]
+      check socketpair(osdefs.AF_UNIX, osdefs.SOCK_STREAM, 0, sockets) == 0
+      selector.registerEvent(event, 0)
+      selector.registerHandle(SocketHandle(sockets[0]), {Event.Read}, 0)
+      selector.updateHandle(SocketHandle(sockets[0]), {Event.Write})
+      event.trigger()
+      var events: set[Event]
+      for key in selector.select(0):
+        events.incl(key.events)
+      check events == {Event.User, Event.Write}
+      selector.unregister(SocketHandle(sockets[0]))
+      selector.unregister(event)
+      event.close()
+      selector.close()
+      for socket in sockets:
+        discard osdefs.close(socket)
+
     asyncTest "Reader notification with many descriptors [poll()] test":
       func setFlag(udata: pointer) =
         let flag = cast[ptr bool](udata)

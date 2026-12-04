@@ -232,7 +232,9 @@ suite "Asynchronous sync primitives test suite":
     var fut3 = task3(queue, sum)
     var fut4 = task4(queue, sum)
     await allFutures(fut3, fut4)
-    check sum[] == 0
+    check:
+      sum[] == 0
+      queue.size() == queueSize
 
   test "AsyncQueue() addLast/addFirst/popLast/popFirst test":
     var queue = newAsyncQueue[int](3)

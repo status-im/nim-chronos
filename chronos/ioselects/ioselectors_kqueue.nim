@@ -680,7 +680,7 @@ proc unregister*[T](s: Selector[T], event: SelectEvent) {.
 
 proc unregister*[T](s: Selector[T], fd: cint|SocketHandle) {.
   raises: [IOSelectorsException].} =
-  let res = unregister2(s, fd)
+  let res = unregister2(s, cint(fd))
   if res.isErr():
     raiseIOSelectorsError(res.error())
 

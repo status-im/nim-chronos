@@ -976,6 +976,7 @@ suite "AsyncStream/TLSStream":
   asyncTest "Simple server with RSA self-signed certificate":
     var key = TLSPrivateKey.init(SelfSignedRsaKey)
     var cert = TLSCertificate.init(SelfSignedRsaCert)
+    var cache = TLSSessionCache.init()
     let testMessage = "TEST MESSAGE"
 
     proc serveClient(server: StreamServer,
@@ -983,9 +984,11 @@ suite "AsyncStream/TLSStream":
       try:
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
-        var sstream = newTLSServerAsyncStream(reader, writer, key, cert)
+        var sstream = newTLSServerAsyncStream(reader, writer, key, cert,
+                                              cache = cache)
         key = nil
         cert = nil
+        cache = nil
         GC_fullCollect()
         await handshake(sstream)
         await sstream.writer.write(testMessage & "\r\n")

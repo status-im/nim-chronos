@@ -176,9 +176,10 @@ proc registerEvent2*[T](s: Selector[T], ev: SelectEvent,
   let
     key = SelectorKey[T](ident: ev.rfd, events: {Event.User},
                          param: 0, data: data)
+    events = {Event.Read}
 
   s.addKey(ev.rfd, key)
-  s.pollAdd(ev.rfd, {Event.Read}.toPollEvents())
+  s.pollAdd(ev.rfd, events)
   ok(ev.rfd)
 
 proc unregister2*[T](s: Selector[T], fd: cint): SelectResult[void] =
@@ -326,7 +327,8 @@ proc selectInto*[T](s: Selector[T], timeout: int,
   if res.isErr(): raiseIOSelectorsError(res.error())
   res.get()
 
-proc select*[T](s: Selector[T], timeout: int): seq[ReadyKey] =
+proc select*[T](s: Selector[T], timeout: int): seq[ReadyKey] {.
+     raises: [IOSelectorsException].} =
   let res = select2(s, timeout)
   if res.isErr(): raiseIOSelectorsError(res.error())
   res.get()

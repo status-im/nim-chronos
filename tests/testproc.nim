@@ -241,6 +241,17 @@ suite "Asynchronous process management test suite":
     finally:
       await process.closeWait()
 
+  asyncTest "ProcessStreamHandle.init(transport) test":
+    let (rfd, wfd) = createAsyncPipe()
+
+    let
+      rtransp = fromPipe(rfd)
+      wtransp = fromPipe(wfd)
+    check:
+      AsyncFD.init(ProcessStreamHandle.init(rtransp)) == rfd
+      AsyncFD.init(ProcessStreamHandle.init(wtransp)) == wfd
+    await allFutures(rtransp.closeWait(), wtransp.closeWait())
+
   asyncTest "Capture big amount of bytes from STDOUT stream test":
     when sizeof(int) == 4:
       skip()
