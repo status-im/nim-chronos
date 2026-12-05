@@ -1069,13 +1069,14 @@ elif defined(macosx) or defined(macos) or defined(bsd):
           for i in 0..<2:
             let mask = 1 shl i
             if (msg.rtm.rtm_addrs and mask) != 0:
-              let size = sasize(msg.space.toOpenArray(so, eo))
-              copyMem(addr sastore, addr msg.space[so],
-                      min(size, sizeof(sastore)))
+              let
+                size = sasize(msg.space.toOpenArray(so, eo))
+                length = min(size, sizeof(sastore))
+              copyMem(addr sastore, addr msg.space[so], length)
               if mask == RTA_DST:
-                fromSAddr(addr sastore, SockLen(size), res.dest)
+                fromSAddr(addr sastore, SockLen(length), res.dest)
               elif mask == RTA_GATEWAY:
-                fromSAddr(addr sastore, SockLen(size), res.gateway)
+                fromSAddr(addr sastore, SockLen(length), res.gateway)
               so += size
 
           if res.dest.isZero():
@@ -1237,16 +1238,20 @@ elif defined(windows):
                       vista: bool): InterfaceAddress =
     var res = InterfaceAddress()
     var netfamily = ifunic.address.lpSockaddr.sa_family
-    fromSAddr(cast[ptr Sockaddr_storage](ifunic.address.lpSockaddr),
-              SockLen(ifunic.address.iSockaddrLength), res.host)
+    if netfamily == osdefs.AF_INET:
+      fromSAddr(cast[ptr Sockaddr_in](ifunic.address.lpSockaddr), res.host)
+    elif netfamily == osdefs.AF_INET6:
+      fromSAddr(cast[ptr Sockaddr_in6](ifunic.address.lpSockaddr), res.host)
     if not vista:
       var prefix = ifitem.firstPrefix
       var prefixLength = -1
       while not isNil(prefix):
         var pa: TransportAddress
         var prefamily = prefix.address.lpSockaddr.sa_family
-        fromSAddr(cast[ptr Sockaddr_storage](prefix.address.lpSockaddr),
-                  SockLen(prefix.address.iSockaddrLength), pa)
+        if prefamily == osdefs.AF_INET:
+          fromSAddr(cast[ptr Sockaddr_in](prefix.address.lpSockaddr), pa)
+        elif prefamily == osdefs.AF_INET6:
+          fromSAddr(cast[ptr Sockaddr_in6](prefix.address.lpSockaddr), pa)
         if netfamily == prefamily:
           if ipMatchPrefix(res.host, pa, int(prefix.prefixLength)):
             prefixLength = max(prefixLength, int(prefix.prefixLength))
