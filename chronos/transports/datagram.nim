@@ -378,7 +378,18 @@ when defined(windows):
     if wsaIoctl(SocketHandle(localSock), osdefs.SIO_UDP_CONNRESET, addr bval,
                 sizeof(WINBOOL).DWORD, nil, DWORD(0),
                 addr bytesRet, nil, nil) != 0:
-      raiseTransportOsError(osLastError())
+      let err = osLastError()
+      if sock == asyncInvalidSocket:
+        closeSocket(localSock)
+      raiseTransportOsError(err)
+    if wsaIoctl(SocketHandle(localSock), osdefs.SIO_UDP_NETRESET, addr bval,
+                sizeof(WINBOOL).DWORD, nil, DWORD(0),
+                addr bytesRet, nil, nil) != 0:
+      let err = osLastError()
+      if err != WSAEOPNOTSUPP:
+        if sock == asyncInvalidSocket:
+          closeSocket(localSock)
+        raiseTransportOsError(err)
 
     if local.family != AddressFamily.None:
       var saddr: Sockaddr_storage

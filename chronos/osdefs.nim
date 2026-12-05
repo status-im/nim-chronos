@@ -143,6 +143,7 @@ when defined(windows):
 
     IOC_VENDOR* = 0x18000000'u32
     SIO_UDP_CONNRESET* = IOC_IN or IOC_VENDOR or 12'u32
+    SIO_UDP_NETRESET* = IOC_IN or IOC_VENDOR or 15'u32
     IP_TTL* = 4
     SOMAXCONN* = 2147483647
     SOL_SOCKET* = 0xFFFF
