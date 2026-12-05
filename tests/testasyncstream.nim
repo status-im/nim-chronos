@@ -1676,6 +1676,36 @@ suite "AsyncStream/BoundedStream":
     await transp.closeWait()
     await server.join()
 
+  asyncTest "BoundedStream(boundary) partial match test":
+    proc serveClient(server: StreamServer,
+                     transp: StreamTransport) {.async: (raises: []).} =
+      try:
+        var wstream = newAsyncStreamWriter(transp)
+        await wstream.write("A\r\r\nB")
+        await wstream.finish()
+        await wstream.closeWait()
+        await transp.closeWait()
+        server.stop()
+        server.close()
+      except CatchableError as exc:
+        raiseAssert exc.msg
+
+    var server = createStreamServer(initTAddress("127.0.0.1:0"),
+                                    serveClient, {ReuseAddr})
+    server.start()
+    var transp = await connect(server.localAddress())
+    var rstream = newAsyncStreamReader(transp)
+    var rstream2 = newBoundedStreamReader(rstream, "\r\n".toBytes())
+    var res: seq[byte]
+    while not(rstream2.atEof()):
+      var chunk = await rstream2.read(3)
+      res.add(chunk)
+    check res == "A\r".toBytes()
+    await rstream2.closeWait()
+    await rstream.closeWait()
+    await transp.closeWait()
+    await server.join()
+
   asyncTest "read small chunks":
     proc checkVector(inputstr: seq[byte],
                      writeChunkSize: int,
