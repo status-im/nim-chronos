@@ -38,6 +38,15 @@ suite "Datagram Transport test suite":
     DatagramSocketType {.pure.} = enum
       Bound, Unbound
 
+    UserDataObj = object
+    UserData = ref UserDataObj
+
+  when defined(gcDestructors):
+    var destroyed: int
+
+    proc `=destroy`(v: var UserDataObj) =
+      inc destroyed
+
   proc client1(transp: DatagramTransport,
                raddr: TransportAddress): Future[void] {.async: (raises: []).} =
     try:
@@ -220,13 +229,17 @@ suite "Datagram Transport test suite":
                     raddr: TransportAddress): Future[void] {.
        async: (raises: []).} =
       discard
-    var dgram = newDatagramTransport(clientMark, local = ta)
+    var udata = UserData()
+    var dgram = newDatagramTransport(clientMark, udata = udata, local = ta)
+    udata = nil
     dgram.close()
     try:
       await wait(dgram.join(), 1.seconds)
       check true
     except CatchableError:
       discard
+    when defined(gcDestructors):
+      check destroyed == 1
 
   asyncTest m1:
     ## sendTo(pointer) test
