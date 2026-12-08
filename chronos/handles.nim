@@ -197,7 +197,7 @@ proc wrapAsyncSocket2*(sock: cint|SocketHandle): Result[AsyncFD, OSErrorCode] =
   ## Wraps socket to asynchronous socket handle.
   let fd =
     when defined(windows):
-      sock
+      when sock is SocketHandle: sock else: SocketHandle(sock)
     else:
       when sock is cint: sock else: cint(sock)
   ? setDescriptorFlags(fd, true, true)
@@ -216,7 +216,8 @@ proc wrapAsyncSocket*(sock: cint|SocketHandle): AsyncFD {.
     raises: [CatchableError].} =
   ## Wraps socket to asynchronous socket handle.
   ## Return ``asyncInvalidSocket`` on error.
-  wrapAsyncSocket2(cint(sock)).valueOr:
+  let fd = when defined(windows): sock else: cint(sock)
+  wrapAsyncSocket2(fd).valueOr:
     return asyncInvalidSocket
 
 proc getMaxOpenFiles2*(): Result[int, OSErrorCode] =

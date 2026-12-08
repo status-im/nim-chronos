@@ -1576,7 +1576,7 @@ elif defined(freebsd):
   template WAITIFSTOPPED*(s: cint): bool =
     WSTATUS(s) == 0x7F
   template WAITIFCONTINUED*(s: cint): bool =
-    x == 0x13
+    s == 0x13
 elif defined(macos) or defined(macosx):
   const WNOHANG* = 1
   template WSTATUS(s: cint): cint =
@@ -1611,7 +1611,7 @@ elif defined(haiku):
   template WAITIFSTOPPED*(s: cint): bool =
     WAITSTOPSIG(s) != 0
   template WAITIFCONTINUED*(s: cint): bool =
-    s and 0x20000
+    (s and 0x20000) != 0
 elif defined(posix):
   proc WAITEXITSTATUS*(s: cint): cint {.
        importc: "WEXITSTATUS", header: "<sys/wait.h>".}
