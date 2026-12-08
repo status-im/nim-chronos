@@ -259,12 +259,11 @@ when defined(windows):
           break
         else:
           transp.setReadError(err)
-          transp.state.incl(ReadPaused)
           transp.buflen = 0
           asyncSpawn transp.function(transp, remoteAddress)
       else:
         ## Initiation
-        if transp.state * {ReadEof, ReadError, TransportState.Closed} == {}:
+        if transp.state * {ReadEof, TransportState.Closed} == {}:
           transp.state.incl(ReadPending)
           let fd = SocketHandle(transp.fd)
           transp.rflag = 0
