@@ -462,10 +462,6 @@ else:
     let
       transp = cast[DatagramTransport](udata)
       fd = SocketHandle(transp.fd)
-    if int(fd) == 0:
-      ## This situation can be happen, when there events present
-      ## after transport was closed.
-      return
     if TransportState.Closed in transp.state:
       transp.state.incl({ReadPaused})
     else:
@@ -497,10 +493,6 @@ else:
     let
       transp = cast[DatagramTransport](udata)
       fd = SocketHandle(transp.fd)
-    if int(fd) == 0:
-      ## This situation can be happen, when there events present
-      ## after transport was closed.
-      return
     if TransportState.Closed in transp.state:
       transp.state.incl({WritePaused})
       if transp.queue.len > 0:
