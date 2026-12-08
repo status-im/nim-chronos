@@ -246,8 +246,6 @@ proc clean(server: StreamServer) {.inline.} =
   if not(server.loopFuture.finished()):
     untrackCounter(StreamServerTrackerName)
     server.loopFuture.complete()
-    if not(isNil(server.udata)) and (GCUserData in server.flags):
-      GC_unref(cast[ref int](server.udata))
     GC_unref(server)
 
 proc clean(transp: StreamTransport) {.inline.} =
@@ -2295,6 +2293,14 @@ proc createStreamServer*(cbproc: StreamCallback2,
   createStreamServer(hostname, cbproc, flags, sock, backlog,
                      bufferSize, child, init, cast[pointer](udata), dualstack)
 
+proc withUserData[T](server: sink StreamServer,
+                     udata: ref T): StreamServer =
+  GC_ref(udata)
+  server.loopFuture.addCallback(
+    proc (arg: pointer) {.gcsafe, raises: [].} = GC_unref(cast[ref T](arg)),
+    cast[pointer](udata))
+  server
+
 proc createStreamServer*[T](host: TransportAddress,
                             cbproc: StreamCallback2,
                             flags: set[ServerFlags] = {},
@@ -2307,9 +2313,9 @@ proc createStreamServer*[T](host: TransportAddress,
                             dualstack = DualStackType.Auto): StreamServer {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   createStreamServer(host, cbproc, fflags, sock, backlog, bufferSize,
-                     child, init, cast[pointer](udata), dualstack)
+                     child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](host: TransportAddress,
                             cbproc: StreamCallback,
@@ -2324,9 +2330,9 @@ proc createStreamServer*[T](host: TransportAddress,
     raises: [TransportOsError],
     deprecated: "Callback must not raise exceptions, annotate with {.async: (raises: []).}".} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   createStreamServer(host, cbproc, fflags, sock, backlog, bufferSize,
-                     child, init, cast[pointer](udata), dualstack)
+                     child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](host: TransportAddress,
                             flags: set[ServerFlags] = {},
@@ -2339,9 +2345,9 @@ proc createStreamServer*[T](host: TransportAddress,
                             dualstack = DualStackType.Auto): StreamServer {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   createStreamServer(host, StreamCallback2(nil), fflags, sock, backlog, bufferSize,
-                     child, init, cast[pointer](udata), dualstack)
+                     child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](cbproc: StreamCallback2,
                             port: Port,
@@ -2359,14 +2365,14 @@ proc createStreamServer*[T](cbproc: StreamCallback2,
   ## 1. IPv6 address `::`, if IPv6 is available
   ## 2. IPv4 address `0.0.0.0`, if IPv6 is not available.
   let fflags = flags + {GCUserData}
-  GC_ref(udata)
   let hostname =
     if host.isSome():
       initTAddress(host.get(), port)
     else:
       getAutoAddress(port)
   createStreamServer(hostname, cbproc, fflags, sock, backlog,
-                     bufferSize, child, init, cast[pointer](udata), dualstack)
+                     bufferSize, child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](port: Port,
                             host: Opt[IpAddress] = Opt.none(IpAddress),
@@ -2383,7 +2389,6 @@ proc createStreamServer*[T](port: Port,
   ## 1. IPv6 address `::`, if IPv6 is available
   ## 2. IPv4 address `0.0.0.0`, if IPv6 is not available.
   let fflags = flags + {GCUserData}
-  GC_ref(udata)
   let hostname =
     if host.isSome():
       initTAddress(host.get(), port)
@@ -2391,7 +2396,7 @@ proc createStreamServer*[T](port: Port,
       getAutoAddress(port)
   createStreamServer(hostname, StreamCallback2(nil), fflags, sock,
                      backlog, bufferSize, child, init, cast[pointer](udata),
-                     dualstack)
+                     dualstack).withUserData(udata)
 
 proc getUserData*[T](server: StreamServer): T {.inline.} =
   ## Obtain user data stored in ``server`` object.

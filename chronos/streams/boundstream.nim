@@ -36,8 +36,6 @@ type
       # the number of boundary bytes that been matched so far
     bflush: int
       # the number of them that are data and still have to be handed out
-    bbyte: Opt[byte]
-      # the byte after them, if it did not fit into the buffer either
 
   BoundedStreamWriter* = ref object of AsyncStreamWriter
     boundSize: uint64
@@ -80,13 +78,8 @@ proc readUntilBoundary(
     if rstream.bflush == 0:
       rstream.bstate = 0
 
-  if rstream.bflush > 0 or rstream.bbyte.isSome():
+  if rstream.bflush > 0:
     flush()
-    if rstream.bflush == 0 and k < nbytes:
-      rstream.bbyte.isErrOr:
-        pbuffer[k] = value
-        inc(k)
-        rstream.bbyte = Opt.none(byte)
     return k
 
   proc predicateSep(data: openArray[byte]): tuple[consumed: int, done: bool] =
@@ -102,27 +95,23 @@ proc readUntilBoundary(
         let ch = data[index]
         inc(index)
 
+        if rstream.bstate > 0 and rstream.boundary[rstream.bstate] != ch:
+          # The partial match is data, `ch` may start the boundary again
+          rstream.bflush = rstream.bstate
+          flush()
+          if k >= nbytes:
+            return (index - 1, true)
+
         if rstream.boundary[rstream.bstate] == ch:
           inc(rstream.bstate)
           if k + rstream.bstate == nbytes:
             return (index, k > 0 or rstream.bstate == len(rstream.boundary))
 
           if rstream.bstate == len(rstream.boundary):
-            if k == 0:
-              rstream.bstate = 0
             return (index, true)
         else:
-          if rstream.bstate > 0:
-            rstream.bflush = rstream.bstate
-            flush()
-            if k < nbytes:
-              pbuffer[k] = ch
-              inc(k)
-            else:
-              rstream.bbyte = Opt.some(ch)
-          else:
-            pbuffer[k] = ch
-            inc(k)
+          pbuffer[k] = ch
+          inc(k)
 
           if k >= nbytes:
             return (index, true)

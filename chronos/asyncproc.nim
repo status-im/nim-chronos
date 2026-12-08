@@ -202,7 +202,7 @@ proc init*(t: typedesc[ProcessStreamHandle],
            transp: StreamTransport): ProcessStreamHandle =
   doAssert(transp.kind == TransportKind.Pipe,
            "Only pipe transports can be used as process streams")
-  ProcessStreamHandle(kind: ProcessStreamHandleKind.ProcHandle, transp: transp)
+  ProcessStreamHandle(kind: ProcessStreamHandleKind.Transport, transp: transp)
 
 proc init*(t: typedesc[ProcessStreamHandle],
            reader: AsyncStreamReader): ProcessStreamHandle =

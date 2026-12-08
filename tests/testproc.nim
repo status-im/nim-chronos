@@ -241,6 +241,17 @@ suite "Asynchronous process management test suite":
     finally:
       await process.closeWait()
 
+  asyncTest "ProcessStreamHandle.init(transport) test":
+    let (rfd, wfd) = createAsyncPipe()
+
+    let
+      rtransp = fromPipe(rfd)
+      wtransp = fromPipe(wfd)
+    check:
+      AsyncFD.init(ProcessStreamHandle.init(rtransp)) == rfd
+      AsyncFD.init(ProcessStreamHandle.init(wtransp)) == wfd
+    await allFutures(rtransp.closeWait(), wtransp.closeWait())
+
   asyncTest "Capture big amount of bytes from STDOUT stream test":
     when sizeof(int) == 4:
       skip()
@@ -318,6 +329,30 @@ suite "Asynchronous process management test suite":
         check res == 3
       finally:
         await process.closeWait()
+
+  asyncTest "waitForExit() with reaped process test":
+    let command =
+      when defined(windows):
+        ("tests\\testproc.bat", "timeout10")
+      else:
+        ("tests/testproc.sh", "timeout10")
+    let
+      process1 = await startProcess(command[0], arguments = @[command[1]])
+      process2 = await startProcess(command[0], arguments = @[command[1]])
+    try:
+      let resFut = process2.waitForExit(InfiniteDuration)
+      # No await until both exits were seen by running()
+      check process1.kill().isOk()
+      while process1.running().tryGet():
+        sleep(1)
+      check process2.kill().isOk()
+      while process2.running().tryGet():
+        sleep(1)
+      let res = await resFut.wait(5.seconds)
+      check res == process2.peekExitCode().tryGet()
+    finally:
+      await process1.closeWait()
+      await process2.closeWait()
 
   asyncTest "Child process environment test":
     let command =

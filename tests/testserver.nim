@@ -22,10 +22,19 @@ suite "Server's test suite":
     CustomData = ref object
       test: string
 
+    UserDataObj = object
+    UserData = ref UserDataObj
+
   setup:
     let counters = getTrackerCounters()
   teardown:
     checkLeaks(counters)
+
+  when defined(gcDestructors):
+    var destroyed: int
+
+    proc `=destroy`(v: var UserDataObj) =
+      inc destroyed
 
   proc serveStreamClient(server: StreamServer,
                          transp: StreamTransport) {.async: (raises: []).} =
@@ -33,11 +42,16 @@ suite "Server's test suite":
 
   asyncTest "Stream Server start/stop test":
     let ta = initTAddress("127.0.0.1:31354")
-    let server1 = createStreamServer(ta, serveStreamClient, {ReuseAddr})
+    var udata = UserData()
+    let server1 = createStreamServer(ta, serveStreamClient, {ReuseAddr},
+                                     udata = udata)
+    udata = nil
     server1.start()
     server1.stop()
     server1.close()
     await server1.join()
+    when defined(gcDestructors):
+      check destroyed == 1
 
     let server2 = createStreamServer(ta, serveStreamClient, {ReuseAddr})
     server2.start()
