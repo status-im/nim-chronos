@@ -484,6 +484,8 @@ else:
           case err
           of oserrno.EINTR:
             continue
+          of oserrno.EAGAIN:
+            discard
           else:
             transp.buflen = 0
             transp.setReadError(err)
