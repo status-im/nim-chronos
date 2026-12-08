@@ -1217,6 +1217,27 @@ suite "Datagram Transport test suite":
 
     await allFutures(dgram1.closeWait(), dgram2.closeWait())
 
+  asyncTest "[IP] sendTo() queue notification on close() test":
+    proc client(
+        transp: DatagramTransport,
+        raddr: TransportAddress
+    ): Future[void] {.async: (raises: []).} =
+      discard
+
+    let
+      ta = initTAddress("127.0.0.1:0")
+      dgram1 = newDatagramTransport(client, local = ta)
+      dgram2 = newDatagramTransport(client, local = ta)
+      lta2 = dgram2.localAddress()
+      fut1 = dgram1.sendTo(lta2, @[byte 1])
+      fut2 = dgram1.sendTo(lta2, @[byte 2])
+    await dgram1.closeWait()
+    check:
+      await allFutures(fut1, fut2).withTimeout(1.seconds)
+      fut2.failed() and (fut2.error of TransportUseClosedError)
+
+    await dgram2.closeWait()
+
   for socketType in DatagramSocketType:
     for portNumber in [Port(0), Port(30231)]:
       asyncTest "[IP] IPv6 mapping test (" & $socketType &
