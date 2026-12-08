@@ -626,7 +626,9 @@ proc checkProcesses[T](s: Selector[T]) =
         var sigInfo = SigInfo()
         let res = handleEintr(osdefs.waitid(P_PID, cast[Id](pid),
                                             sigInfo, flags))
-        if (res == 0) and (cint(sigInfo.si_pid) == cint(pid)):
+        # ECHILD means that the process has been reaped already.
+        if ((res == 0) and (cint(sigInfo.si_pid) == cint(pid))) or
+           ((res == -1) and (osLastError() == oserrno.ECHILD)):
           fdKey.events.incl(Event.Finished)
           let rkey = ReadyKey(fd: pidKey.ident, events: fdKey.events)
           s.pendingEvents.addLast(rkey)
