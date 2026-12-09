@@ -118,3 +118,31 @@ suite "Asynchronous timers & steps test suite":
 
     check:
       fut3.completed() == true
+
+  test "Cancellation retry tick does not wait for next timer":
+    const NextTimerSleep = 500.milliseconds
+
+    let gate = newFuture[void]("cancelAndWait.gate")
+    var
+      slept = false
+      workerFut: Future[void]
+
+    proc cancelWorker(): Future[void] {.async.} =
+      await gate
+      await workerFut.cancelAndWait()
+
+    proc worker() {.async.} =
+      await gate
+      await sleepAsync(NextTimerSleep)
+      slept = true
+
+    let cancelFut = cancelWorker()
+    workerFut = worker()
+    gate.complete()
+
+    while not cancelFut.finished:
+      poll()
+
+    check:
+      workerFut.cancelled
+      not slept
