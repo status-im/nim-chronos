@@ -6,8 +6,7 @@
 #  Apache License, version 2.0, (LICENSE-APACHEv2)
 #              MIT license (LICENSE-MIT)
 
-# Requires boringssl 0.0.17 and a C++ linker. Example (Linux/GCC):
-# nim c -r -d:chronosTLSBackend=boringssl --path:/path/to/nim-boringssl --gcc.linkerexe:g++ tests/testtlscredentials.nim
+# Run with `nimble test_boringssl`.
 
 import std/[strutils, sequtils, base64, os, tempfiles]
 import unittest2

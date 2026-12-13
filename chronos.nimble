@@ -1,19 +1,16 @@
 mode = ScriptMode.Verbose
 
-packageName   = "chronos"
+packageName = "chronos"
 # keep in sync: chronos/apps/http/httpagent.nim
-version       = "4.6.0"
-author        = "Status Research & Development GmbH"
-description   = "Networking framework with async/await support"
-license       = "MIT or Apache License 2.0"
-skipDirs      = @["tests"]
+version = "4.6.0"
+author = "Status Research & Development GmbH"
+description = "Networking framework with async/await support"
+license = "MIT or Apache License 2.0"
+skipDirs = @["tests"]
 
-requires "nim >= 1.6.16",
-         "bearssl >= 0.2.14",
-         "httputils >= 0.5.1",
-         "results >= 0.5.0",
-         "stew >= 0.5.0",
-         "unittest2 >= 0.2.0"
+requires "nim >= 2.0.0",
+  "bearssl >= 0.2.14", "https://github.com/iftech/nim-boringssl >= 0.0.17",
+  "httputils >= 0.5.1", "results >= 0.5.0", "stew >= 0.5.0", "unittest2 >= 0.2.0"
 
 import os, strutils
 
@@ -26,10 +23,7 @@ let testRunner = getEnv("NIM_TEST_RUNNER", "")
 let testSuccessMarker = getEnv("NIM_TEST_SUCCESS_MARKER", "")
 let testArguments =
   when defined(windows):
-    [
-      "-d:debug -d:chronosDebug -d:useSysAssert -d:useGcAssert",
-      "-d:release",
-    ]
+    ["-d:debug -d:chronosDebug -d:useSysAssert -d:useGcAssert", "-d:release"]
   else:
     [
       "-d:debug -d:chronosDebug -d:useSysAssert -d:useGcAssert",
@@ -84,9 +78,8 @@ task examples, "Build examples":
 task benchmarks, "Run benchmarks":
   # Make sure benchmarks compile
   for f in walkDirRec("benchmarks"):
-
     if f.contains("bench_") and f.endsWith(".nim"):
-      run "-d:release", f[0..^5]
+      run "-d:release", f[0 ..^ 5]
 
 task test, "Run all tests":
   for args in testArguments:
@@ -98,11 +91,20 @@ task test, "Run all tests":
   # Make sure benchmarks compile
   for f in walkDirRec("benchmarks"):
     if f.startsWith("bench_") and f.endsWith(".nim"):
-      build "", f[0..^5]
+      build "", f[0 ..^ 5]
 
   if testSuccessMarker.len > 0:
     # Mobile CI uses this to confirm that the full task reached its end.
     writeFile(testSuccessMarker, "")
+
+task test_boringssl, "Run BoringSSL stream and HTTPS tests":
+  for args in ["--mm:refc", "--mm:orc"]:
+    if args == "--mm:orc" and (NimMajor, NimMinor) < (2, 2):
+      continue
+    for path in [
+      "tests/testtlscredentials", "tests/testhttpclient", "tests/testshttpserver"
+    ]:
+      run args & " -d:chronosTLSBackend=boringssl", path
 
 task test_v3_compat, "Run all tests in v3 compatibility mode":
   for args in testArguments:
@@ -115,7 +117,7 @@ task test_v3_compat, "Run all tests in v3 compatibility mode":
 task test_libbacktrace, "test with libbacktrace":
   if platform != "x86":
     let allArgs = @[
-      "-d:release --debugger:native -d:chronosStackTrace -d:nimStackTraceOverride --import:libbacktrace",
+      "-d:release --debugger:native -d:chronosStackTrace -d:nimStackTraceOverride --import:libbacktrace"
     ]
 
     for args in allArgs:

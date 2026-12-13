@@ -60,11 +60,11 @@ Chronos uses [BoringSSL](https://github.com/iftech/nim-boringssl) for TLS 1.2/1.
 full-duplex streams, and ALPN. Select the TLS backend at compile time:
 
 ```sh
-nim c -d:chronosTLSBackend=boringssl --gcc.linkerexe:g++ your_app.nim
+nim c -d:chronosTLSBackend=boringssl your_app.nim
 ```
 
-BoringSSL requires Nim 2.0 or newer and a C++ compiler/linker. The linker option
-above is for Linux/GCC; use `--clang.linkerexe:clang++` for Clang/macOS.
+BoringSSL is built from source with the application and requires Nim 2.0 or newer
+and a C++ toolchain. The backend links the platform's C++ runtime automatically.
 Use `-d:chronosTLSBackend=bearssl` to select BearSSL instead.
 
 Certificate-chain and hostname verification are enabled by default. System PEM

@@ -17,6 +17,13 @@ import ../asyncstream
 
 export asyncstream
 
+# The dependency compiles C++ sources even when the application uses `nim c`.
+when defined(macosx) or defined(ios) or defined(android) or defined(freebsd) or
+    defined(openbsd):
+  {.passl: "-lc++".}
+elif defined(linux) or defined(windows) or defined(netbsd) or defined(dragonfly):
+  {.passl: "-lstdc++".}
+
 type
   TLSStreamError* = object of AsyncStreamError
   TLSStreamInitError* = object of TLSStreamError
