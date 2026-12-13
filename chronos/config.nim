@@ -98,6 +98,9 @@ const
   chronosStreamDefaultBufferSize* {.intdefine.} = 16384
     ## Default size of chronos async stream internal buffer.
 
+  chronosTLSBackend* {.strdefine.}: string = "bearssl"
+    ## TLS stream backend. Currently only ``bearssl`` is supported.
+
   chronosTLSSessionCacheBufferSize* {.intdefine.} = 4096
     ## Default size of chronos TLS Session cache's internal buffer.
 
@@ -144,6 +147,7 @@ when defined(debug) or defined(chronosConfig):
       chronosTransportDefaultBufferSize)
     printOption("chronosStreamDefaultBufferSize",
       chronosStreamDefaultBufferSize)
+    printOption("chronosTLSBackend", chronosTLSBackend)
     printOption("chronosTLSSessionCacheBufferSize",
       chronosTLSSessionCacheBufferSize)
 
