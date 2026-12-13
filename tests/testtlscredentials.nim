@@ -13,6 +13,7 @@ import std/strutils
 import unittest2
 import pkg/boringssl
 import ../chronos/streams/tlsstream/boringssl as tls
+import ../chronos/unittest2/asynctests
 
 {.used.}
 
@@ -30,6 +31,8 @@ const
   ecKey = fixture("SelfSignedEcKey")
   rsaCert = fixture("SelfSignedRsaCert")
   ecCert = fixture("SelfSignedEcCert")
+  serverKey = fixture("SelfSignedRsaKey2")
+  serverCert = fixture("SelfSignedRsaCert2")
 
 suite "BoringSSL/TLS credentials":
   test "load RSA and EC PKCS8 keys as PEM and DER":
@@ -88,3 +91,139 @@ suite "BoringSSL/TLS credentials":
     check TLSPrivateKey.init(ecKey) != nil
     check TLSCertificate.init(ecCert) != nil
     check ERR_peek_error() == 0
+
+proc handshakePair(
+    maximum: TLSVersion, name = "chronos-server-test.com", roots = serverCert
+): Future[void] {.async.} =
+  let listener = createStreamServer(initTAddress("127.0.0.1:0"))
+  let outgoing = await connect(listener.localAddress())
+  let incoming = await listener.accept()
+  let
+    cr = newAsyncStreamReader(outgoing)
+    cw = newAsyncStreamWriter(outgoing)
+    sr = newAsyncStreamReader(incoming)
+    sw = newAsyncStreamWriter(incoming)
+  var clientHandshake, serverHandshake: Future[void]
+  try:
+    let
+      client = newTLSClientAsyncStream(cr, cw, name, TrustAnchorStore.init(roots))
+      server = newTLSServerAsyncStream(
+        sr,
+        sw,
+        TLSPrivateKey.init(serverKey),
+        TLSCertificate.init(serverCert),
+        maxVersion = maximum,
+      )
+    clientHandshake = client.handshake()
+    serverHandshake = server.handshake()
+    let concurrentHandshake = client.handshake()
+    try:
+      await clientHandshake.wait(5.seconds)
+      await serverHandshake.wait(5.seconds)
+      await concurrentHandshake.wait(5.seconds)
+    finally:
+      await noCancel(concurrentHandshake.cancelAndWait())
+    check client.handshaked
+    check server.handshaked
+    check client.getNegotiatedVersion() == maximum
+    check server.getNegotiatedVersion() == maximum
+    # Subsequent and concurrent callers must not start another handshake.
+    await allFutures(client.handshake(), client.handshake())
+  finally:
+    if clientHandshake != nil:
+      await noCancel(clientHandshake.cancelAndWait())
+    if serverHandshake != nil:
+      await noCancel(serverHandshake.cancelAndWait())
+    await cr.closeWait()
+    await cw.closeWait()
+    await sr.closeWait()
+    await sw.closeWait()
+    await outgoing.closeWait()
+    await incoming.closeWait()
+    await listener.closeWait()
+
+suite "BoringSSL/TLS handshake":
+  test "reject invalid configuration before starting I/O":
+    let key = TLSPrivateKey.init(serverKey)
+    let cert = TLSCertificate.init(serverCert)
+    let roots = TrustAnchorStore.init(serverCert)
+    expect TLSStreamInitError:
+      discard newTLSServerAsyncStream(nil, nil, nil, cert)
+    expect TLSStreamInitError:
+      discard newTLSServerAsyncStream(nil, nil, TLSPrivateKey(), cert)
+    expect TLSStreamInitError:
+      discard newTLSServerAsyncStream(nil, nil, key, TLSCertificate())
+    expect TLSStreamInitError:
+      discard newTLSServerAsyncStream(nil, nil, TLSPrivateKey.init(ecKey), cert)
+    expect TLSStreamInitError:
+      discard newTLSServerAsyncStream(
+        nil,
+        nil,
+        key,
+        cert,
+        minVersion = TLSVersion.TLS13,
+        maxVersion = TLSVersion.TLS12,
+      )
+    for name in ["", "example.com\0other"]:
+      expect TLSStreamInitError:
+        discard newTLSClientAsyncStream(nil, nil, name, roots)
+    expect TLSStreamInitError:
+      discard newTLSClientAsyncStream(nil, nil, "example.com", TrustAnchorStore())
+
+  asyncTest "negotiate TLS 1.3 with a verified certificate":
+    await handshakePair(TLSVersion.TLS13)
+
+  asyncTest "fall back to TLS 1.2":
+    await handshakePair(TLSVersion.TLS12)
+
+  asyncTest "reject a wrong server name":
+    expect TLSStreamHandshakeError:
+      await handshakePair(TLSVersion.TLS13, name = "wrong.example")
+
+  asyncTest "reject an untrusted certificate":
+    expect TLSStreamHandshakeError:
+      await handshakePair(TLSVersion.TLS13, roots = ecCert)
+
+  asyncTest "reject transport EOF during handshake":
+    let listener = createStreamServer(initTAddress("127.0.0.1:0"))
+    let outgoing = await connect(listener.localAddress())
+    let incoming = await listener.accept()
+    let reader = newAsyncStreamReader(incoming)
+    let writer = newAsyncStreamWriter(incoming)
+    try:
+      let server = newTLSServerAsyncStream(
+        reader, writer, TLSPrivateKey.init(serverKey), TLSCertificate.init(serverCert)
+      )
+      await outgoing.closeWait()
+      expect TLSStreamHandshakeError:
+        await server.handshake().wait(5.seconds)
+      expect TLSStreamHandshakeError:
+        await server.handshake()
+    finally:
+      await reader.closeWait()
+      await writer.closeWait()
+      await outgoing.closeWait()
+      await incoming.closeWait()
+      await listener.closeWait()
+
+  asyncTest "cancel a stalled handshake":
+    let listener = createStreamServer(initTAddress("127.0.0.1:0"))
+    let outgoing = await connect(listener.localAddress())
+    let incoming = await listener.accept()
+    let reader = newAsyncStreamReader(incoming)
+    let writer = newAsyncStreamWriter(incoming)
+    try:
+      let server = newTLSServerAsyncStream(
+        reader, writer, TLSPrivateKey.init(serverKey), TLSCertificate.init(serverCert)
+      )
+      let pending = server.handshake()
+      await pending.cancelAndWait()
+      check pending.cancelled()
+      expect TLSStreamHandshakeError:
+        await server.handshake()
+    finally:
+      await reader.closeWait()
+      await writer.closeWait()
+      await outgoing.closeWait()
+      await incoming.closeWait()
+      await listener.closeWait()
