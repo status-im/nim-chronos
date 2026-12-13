@@ -54,10 +54,7 @@ const
     when defined(windows):
       "cmd.exe"
     else:
-      when defined(android):
-        "/system/bin/sh"
-      else:
-        "/bin/sh"
+      when defined(android): "/system/bin/sh" else: "/bin/sh"
     ## Default shell binary path.
     ##
     ## The shell is used as command for command line when process started
@@ -79,18 +76,15 @@ const
       "epoll"
     elif defined(linux) or defined(illumos):
       "epoll"
-    elif defined(macosx) or defined(macos) or defined(ios) or
-          defined(freebsd) or defined(netbsd) or defined(openbsd) or
-          defined(dragonfly) or defined(haiku):
+    elif defined(macosx) or defined(macos) or defined(ios) or defined(freebsd) or
+      defined(netbsd) or defined(openbsd) or defined(dragonfly) or defined(haiku):
       "kqueue"
     elif defined(posix):
       "poll"
     else:
-      ""
-    ## OS polling engine type which is going to be used by chronos.
+      "" ## OS polling engine type which is going to be used by chronos.
 
-  chronosHasRaises* = 0
-    ## raises effect support via `async: (raises: [])`
+  chronosHasRaises* = 0 ## raises effect support via `async: (raises: [])`
 
   chronosTransportDefaultBufferSize* {.intdefine.} = 4096
     ## Default size of chronos transport internal buffer.
@@ -99,7 +93,7 @@ const
     ## Default size of chronos async stream internal buffer.
 
   chronosTLSBackend* {.strdefine.}: string = "bearssl"
-    ## TLS stream backend. Currently only ``bearssl`` is supported.
+    ## TLS stream backend: ``boringssl`` or ``bearssl``.
 
   chronosTLSSessionCacheBufferSize* {.intdefine.} = 4096
     ## Default size of chronos TLS Session cache's internal buffer.
@@ -122,7 +116,9 @@ const
     ## will become the default in future chronos versions.
 
 when defined(chronosStrictException):
-  {.warning: "-d:chronosStrictException has been deprecated in favor of handleException".}
+  {.
+    warning: "-d:chronosStrictException has been deprecated in favor of handleException"
+  .}
   # In chronos v3, this setting was used as the opposite of
   # `chronosHandleException` - the setting is deprecated to encourage
   # migration to the new mode.
@@ -134,6 +130,7 @@ when defined(debug) or defined(chronosConfig):
     hint("Chronos configuration:")
     template printOption(name: string, value: untyped) =
       hint(name & ": " & $value)
+
     printOption("chronosHandleException", chronosHandleException)
     printOption("chronosStackTrace", chronosStackTrace)
     printOption("chronosFutureId", chronosFutureId)
@@ -143,17 +140,21 @@ when defined(debug) or defined(chronosConfig):
     printOption("chronosEventEngine", chronosEventEngine)
     printOption("chronosEventsCount", chronosEventsCount)
     printOption("chronosInitialSize", chronosInitialSize)
-    printOption("chronosTransportDefaultBufferSize",
-      chronosTransportDefaultBufferSize)
-    printOption("chronosStreamDefaultBufferSize",
-      chronosStreamDefaultBufferSize)
+    printOption("chronosTransportDefaultBufferSize", chronosTransportDefaultBufferSize)
+    printOption("chronosStreamDefaultBufferSize", chronosStreamDefaultBufferSize)
     printOption("chronosTLSBackend", chronosTLSBackend)
-    printOption("chronosTLSSessionCacheBufferSize",
-      chronosTLSSessionCacheBufferSize)
+    printOption("chronosTLSSessionCacheBufferSize", chronosTLSSessionCacheBufferSize)
 
 when chronosUseSink:
-  template chronosSink*(T: type): type = sink T
-  template chronosMoveSink*(v: sink auto): untyped = move(v)
+  template chronosSink*(T: type): type =
+    sink T
+
+  template chronosMoveSink*(v: sink auto): untyped =
+    move(v)
+
 else:
-  template chronosSink*(T: type): type = T
-  template chronosMoveSink*(v: sink auto): untyped = v
+  template chronosSink*(T: type): type =
+    T
+
+  template chronosMoveSink*(v: sink auto): untyped =
+    v

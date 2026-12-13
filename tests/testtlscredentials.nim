@@ -7,12 +7,17 @@
 #              MIT license (LICENSE-MIT)
 
 # Requires boringssl 0.0.17 and a C++ linker. Example (Linux/GCC):
-# nim c -r --path:/path/to/nim-boringssl --gcc.linkerexe:g++ tests/testtlscredentials.nim
+# nim c -r -d:chronosTLSBackend=boringssl --path:/path/to/nim-boringssl --gcc.linkerexe:g++ tests/testtlscredentials.nim
 
 import std/[strutils, sequtils]
 import unittest2
 import pkg/boringssl
-import ../chronos/streams/tlsstream/boringssl as tls
+import ../chronos/config
+
+when chronosTLSBackend != "boringssl":
+  {.fatal: "Run this test with -d:chronosTLSBackend=boringssl".}
+
+import ../chronos/streams/tlsstream as tls
 import ../chronos/unittest2/asynctests
 
 {.used.}

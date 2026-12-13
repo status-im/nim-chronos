@@ -54,6 +54,33 @@ echo waitFor retrievePage(
 
 See the [user guide](https://status-im.github.io/nim-chronos/).
 
+## BoringSSL backend
+
+Chronos uses [BoringSSL](https://github.com/iftech/nim-boringssl) for TLS 1.2/1.3,
+full-duplex streams, and ALPN. Select the TLS backend at compile time:
+
+```sh
+nim c -d:chronosTLSBackend=boringssl --gcc.linkerexe:g++ your_app.nim
+```
+
+BoringSSL requires Nim 2.0 or newer and a C++ compiler/linker. The linker option
+above is for Linux/GCC; use `--clang.linkerexe:clang++` for Clang/macOS.
+Use `-d:chronosTLSBackend=bearssl` to select BearSSL instead.
+
+Certificate-chain and hostname verification are enabled by default. To use a
+custom PEM trust store:
+
+```nim
+import chronos/streams/tlsstream
+
+let roots = TrustAnchorStore.init(readFile("trusted-roots.pem"))
+let tls = newTLSClientAsyncStream(reader, writer, "example.com", roots)
+await tls.handshake()
+# Use tls.reader / tls.writer; close both wrappers and the underlying streams.
+```
+
+`finish()` sends TLS `close_notify`; transport EOF without it is an error.
+
 ## Projects using `chronos`
 
 * [libp2p](https://github.com/status-im/nim-libp2p) - Peer-to-Peer networking stack implemented in many languages
