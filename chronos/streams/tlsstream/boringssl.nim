@@ -12,6 +12,7 @@
 {.push raises: [].}
 
 import pkg/boringssl
+import std/ssl_certs
 import ../asyncstream
 
 export asyncstream
@@ -205,6 +206,34 @@ proc init*(
     if X509_STORE_add_cert(result.handle, certificate) != 1:
       raise protocolError("Could not add trust anchor")
 
+proc new*(
+    T: typedesc[TrustAnchorStore]
+): TrustAnchorStore {.raises: [TLSStreamInitError].} =
+  ## Load system PEM roots, honoring ``SSL_CERT_FILE`` and ``SSL_CERT_DIR``.
+  ERR_clear_error()
+  result = TrustAnchorStore(handle: X509_STORE_new())
+  if result.handle == nil:
+    raise newException(TLSStreamInitError, "Could not allocate system trust store")
+  try:
+    var loaded = false
+    for path in scanSSLCertificates(useEnvVars = true):
+      if X509_STORE_load_locations(result.handle, path.cstring, nil) == 1:
+        loaded = true
+      ERR_clear_error()
+    if not loaded:
+      raise newException(TLSStreamInitError, "Could not load system certificate roots")
+  except OSError as exc:
+    raise newException(
+      TLSStreamInitError, "Could not load system certificate roots: " & exc.msg
+    )
+
+var systemTrustAnchors {.threadvar.}: TrustAnchorStore
+
+proc defaultTrustAnchors(): TrustAnchorStore {.raises: [TLSStreamInitError].} =
+  if systemTrustAnchors == nil:
+    systemTrustAnchors = TrustAnchorStore.new()
+  systemTrustAnchors
+
 proc encodeALPN(
     protocols: openArray[string]
 ): seq[byte] {.raises: [TLSStreamInitError].} =
@@ -385,7 +414,7 @@ proc newTLSClientAsyncStream*(
     rsource: AsyncStreamReader,
     wsource: AsyncStreamWriter,
     serverName: string,
-    trustAnchors: TrustAnchorStore,
+    trustAnchors: TrustAnchorStore = nil,
     minVersion = TLSVersion.TLS12,
     maxVersion = TLSVersion.TLS13,
     alpnProtocols: openArray[string] = [],
@@ -399,9 +428,14 @@ proc newTLSClientAsyncStream*(
       {TLSFlags.NoVerifyHost, TLSFlags.NoVerifyServerName, TLSFlags.NoRenegotiation} !=
       {}:
     raise newException(TLSStreamInitError, "Unsupported TLS client flags")
+  let roots =
+    if trustAnchors == nil:
+      defaultTrustAnchors()
+    else:
+      trustAnchors
   newTLSStream(
-    rsource, wsource, false, serverName, trustAnchors, privateKey, certificate,
-    minVersion, maxVersion, alpnProtocols, flags, bufferSize,
+    rsource, wsource, false, serverName, roots, privateKey, certificate, minVersion,
+    maxVersion, alpnProtocols, flags, bufferSize,
   )
 
 proc newTLSServerAsyncStream*(

@@ -67,8 +67,10 @@ BoringSSL requires Nim 2.0 or newer and a C++ compiler/linker. The linker option
 above is for Linux/GCC; use `--clang.linkerexe:clang++` for Clang/macOS.
 Use `-d:chronosTLSBackend=bearssl` to select BearSSL instead.
 
-Certificate-chain and hostname verification are enabled by default. To use a
-custom PEM trust store:
+Certificate-chain and hostname verification are enabled by default. System PEM
+roots are loaded once per thread; `SSL_CERT_FILE` and `SSL_CERT_DIR` override
+certificate discovery and must be set before the first TLS client is created.
+To use a custom PEM trust store:
 
 ```nim
 import chronos/streams/tlsstream

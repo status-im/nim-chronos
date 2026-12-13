@@ -9,7 +9,7 @@
 # Requires boringssl 0.0.17 and a C++ linker. Example (Linux/GCC):
 # nim c -r -d:chronosTLSBackend=boringssl --path:/path/to/nim-boringssl --gcc.linkerexe:g++ tests/testtlscredentials.nim
 
-import std/[strutils, sequtils, base64]
+import std/[strutils, sequtils, base64, os, tempfiles]
 import unittest2
 import pkg/boringssl
 import ../chronos/config
@@ -102,6 +102,7 @@ proc handshakePair(
     name = "chronos-server-test.com",
     roots = serverCert,
     serverPem = serverCert,
+    serverKeyPem = serverKey,
     clientAlpn: seq[string] = @[],
     serverAlpn: seq[string] = @[],
     serverFlags: set[TLSFlags] = {},
@@ -128,7 +129,7 @@ proc handshakePair(
       cr,
       cw,
       name,
-      TrustAnchorStore.init(roots),
+      (if roots.len > 0: TrustAnchorStore.init(roots) else: nil),
       alpnProtocols = clientAlpn,
       flags = clientFlags,
       bufferSize = bufferSize,
@@ -140,7 +141,7 @@ proc handshakePair(
     server = newTLSServerAsyncStream(
       sr,
       sw,
-      TLSPrivateKey.init(serverKey),
+      TLSPrivateKey.init(serverKeyPem),
       TLSCertificate.init(serverPem),
       maxVersion = maximum,
       flags = serverFlags,
@@ -188,6 +189,59 @@ proc handshakePair(
     await outgoing.closeWait()
     await incoming.closeWait()
     await listener.closeWait()
+
+suite "BoringSSL/TLS system roots":
+  setup:
+    let counters = getTrackerCounters()
+    let directory = createTempDir("chronos-roots-", "")
+    let rootFile = directory / "roots.pem"
+    let oldFile = getEnv("SSL_CERT_FILE")
+    let oldDir = getEnv("SSL_CERT_DIR")
+    let hadFile = existsEnv("SSL_CERT_FILE")
+    let hadDir = existsEnv("SSL_CERT_DIR")
+  teardown:
+    if hadFile:
+      putEnv("SSL_CERT_FILE", oldFile)
+    else:
+      delEnv("SSL_CERT_FILE")
+    if hadDir:
+      putEnv("SSL_CERT_DIR", oldDir)
+    else:
+      delEnv("SSL_CERT_DIR")
+    removeDir(directory)
+    checkLeaks(counters)
+
+  test "missing or malformed configured roots fail closed":
+    putEnv("SSL_CERT_FILE", rootFile)
+    expect TLSStreamInitError:
+      discard TrustAnchorStore.new()
+    writeFile(rootFile, "not a certificate")
+    expect TLSStreamInitError:
+      discard TrustAnchorStore.new()
+
+  test "load roots from a configured directory":
+    delEnv("SSL_CERT_FILE")
+    putEnv("SSL_CERT_DIR", directory)
+    expect TLSStreamInitError:
+      discard TrustAnchorStore.new()
+    writeFile(rootFile, serverCert)
+    check TrustAnchorStore.new() != nil
+
+  asyncTest "default roots verify trusted peers and reject untrusted ones":
+    putEnv("SSL_CERT_FILE", rootFile)
+    # Failed initialization must not poison the cached default store.
+    expect TLSStreamInitError:
+      await handshakePair(TLSVersion.TLS13, roots = "")
+    writeFile(rootFile, serverCert)
+    await handshakePair(TLSVersion.TLS13, roots = "")
+    expect TLSStreamHandshakeError:
+      await handshakePair(
+        TLSVersion.TLS13,
+        roots = "",
+        serverPem = ecCert,
+        serverKeyPem = ecKey,
+        name = "127.0.0.1:43808",
+      )
 
 suite "BoringSSL/TLS verification flags and client credentials":
   setup:

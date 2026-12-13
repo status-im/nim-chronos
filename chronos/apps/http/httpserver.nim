@@ -975,6 +975,11 @@ proc new(ht: typedesc[HttpConnectionRef], server: HttpServerRef,
   res
 
 proc gracefulCloseWait*(conn: HttpConnectionRef) {.async: (raises: []).} =
+  # Finish layered protocols (including TLS close_notify) before TCP shutdown.
+  try:
+    await noCancel(conn.writer.finish().wait(1.seconds))
+  except AsyncStreamError, AsyncTimeoutError:
+    discard
   try:
     await noCancel(conn.transp.shutdownWait())
   except TransportError:
