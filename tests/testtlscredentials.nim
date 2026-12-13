@@ -9,7 +9,7 @@
 # Requires boringssl 0.0.17 and a C++ linker. Example (Linux/GCC):
 # nim c -r --path:/path/to/nim-boringssl --gcc.linkerexe:g++ tests/testtlscredentials.nim
 
-import std/strutils
+import std/[strutils, sequtils]
 import unittest2
 import pkg/boringssl
 import ../chronos/streams/tlsstream/boringssl as tls
@@ -96,6 +96,9 @@ proc handshakePair(
     maximum: TLSVersion,
     name = "chronos-server-test.com",
     roots = serverCert,
+    clientAlpn: seq[string] = @[],
+    serverAlpn: seq[string] = @[],
+    serverFlags: set[TLSFlags] = {},
     action: proc(client, server: TLSAsyncStream): Future[void] {.gcsafe, raises: [].} =
       nil,
 ): Future[void] {.async.} =
@@ -110,18 +113,25 @@ proc handshakePair(
   var clientHandshake, serverHandshake: Future[void]
   var client, server: TLSAsyncStream
   try:
-    client = newTLSClientAsyncStream(cr, cw, name, TrustAnchorStore.init(roots))
+    client = newTLSClientAsyncStream(
+      cr, cw, name, TrustAnchorStore.init(roots), alpnProtocols = clientAlpn
+    )
     server = newTLSServerAsyncStream(
       sr,
       sw,
       TLSPrivateKey.init(serverKey),
       TLSCertificate.init(serverCert),
       maxVersion = maximum,
+      flags = serverFlags,
+      alpnProtocols = serverAlpn,
     )
     clientHandshake = client.handshake()
     serverHandshake = server.handshake()
     let concurrentHandshake = client.handshake()
     try:
+      discard await race(clientHandshake, serverHandshake).wait(5.seconds)
+      if serverHandshake.failed():
+        await serverHandshake
       await clientHandshake.wait(5.seconds)
       await serverHandshake.wait(5.seconds)
       await concurrentHandshake.wait(5.seconds)
@@ -153,6 +163,80 @@ proc handshakePair(
     await outgoing.closeWait()
     await incoming.closeWait()
     await listener.closeWait()
+
+suite "BoringSSL/TLS ALPN":
+  setup:
+    let counters = getTrackerCounters()
+  teardown:
+    checkLeaks(counters)
+
+  asyncTest "server preference determines selection":
+    proc verify(client, server: TLSAsyncStream) {.async.} =
+      check client.getSelectedAlpnProtocol() == "h2"
+      check server.getSelectedAlpnProtocol() == "h2"
+
+    for version in [TLSVersion.TLS12, TLSVersion.TLS13]:
+      await handshakePair(
+        version,
+        clientAlpn = @["http/1.1", "h2"],
+        serverAlpn = @["h2", "http/1.1"],
+        action = verify,
+      )
+
+  asyncTest "optional mismatch and absent ALPN select nothing":
+    proc verify(client, server: TLSAsyncStream) {.async.} =
+      check client.getSelectedAlpnProtocol() == ""
+      check server.getSelectedAlpnProtocol() == ""
+
+    await handshakePair(
+      TLSVersion.TLS13, clientAlpn = @["h2"], serverAlpn = @["other"], action = verify
+    )
+    await handshakePair(TLSVersion.TLS13, clientAlpn = @["h2"], action = verify)
+    await handshakePair(TLSVersion.TLS13, serverAlpn = @["h2"], action = verify)
+
+  asyncTest "fatal protocol mismatch rejects handshake":
+    expect TLSStreamHandshakeError:
+      await handshakePair(
+        TLSVersion.TLS13,
+        clientAlpn = @["h2"],
+        serverAlpn = @["other"],
+        serverFlags = {TLSFlags.FailOnAlpnMismatch},
+      )
+
+  asyncTest "255-byte protocol identifiers are accepted":
+    proc verify(client, server: TLSAsyncStream) {.async.} =
+      check client.getSelectedAlpnProtocol() == repeat("x", 255)
+      check server.getSelectedAlpnProtocol() == repeat("x", 255)
+      await client.writer.write("ALPN negotiated")
+      check (await server.reader.read(15)) == cast[seq[byte]]("ALPN negotiated")
+
+    await handshakePair(
+      TLSVersion.TLS13,
+      clientAlpn = @[repeat("x", 255)],
+      serverAlpn = @[repeat("x", 255)],
+      action = verify,
+    )
+
+  asyncTest "protocol identifiers are opaque bytes":
+    proc verify(client, server: TLSAsyncStream) {.async.} =
+      check client.getSelectedAlpnProtocol() == "a\0b"
+      check server.getSelectedAlpnProtocol() == "a\0b"
+
+    await handshakePair(
+      TLSVersion.TLS13, clientAlpn = @["a\0b"], serverAlpn = @["a\0b"], action = verify
+    )
+
+  test "reject invalid protocol-list lengths":
+    let key = TLSPrivateKey.init(serverKey)
+    let cert = TLSCertificate.init(serverCert)
+    let roots = TrustAnchorStore.init(serverCert)
+    for protocols in [@[""], @[repeat("x", 256)], newSeqWith(256, repeat("x", 255))]:
+      expect TLSStreamInitError:
+        discard newTLSClientAsyncStream(
+          nil, nil, "example.com", roots, alpnProtocols = protocols
+        )
+      expect TLSStreamInitError:
+        discard newTLSServerAsyncStream(nil, nil, key, cert, alpnProtocols = protocols)
 
 suite "BoringSSL/TLS application I/O":
   setup:

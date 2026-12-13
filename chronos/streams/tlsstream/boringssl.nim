@@ -43,6 +43,18 @@ type
     TLS12 = 0x0303
     TLS13 = 0x0304
 
+  TLSFlags* {.pure.} = enum
+    NoVerifyHost
+    NoVerifyServerName
+    EnforceServerPref
+    NoRenegotiation
+    TolerateNoClientAuth
+    FailOnAlpnMismatch
+
+  ALPNConfig = ref object
+    protocols: seq[byte]
+    failOnMismatch: bool
+
   TrustAnchorStoreObj = object
     handle: ptr X509_STORE
 
@@ -57,6 +69,7 @@ type
     wsource: AsyncStreamWriter
     handshakeLock: AsyncLock
     writeLock: AsyncLock
+    alpn: ALPNConfig
     reader*: TLSStreamReader
     writer*: TLSStreamWriter
     handshaked*: bool
@@ -192,6 +205,41 @@ proc init*(
     if X509_STORE_add_cert(result.handle, certificate) != 1:
       raise protocolError("Could not add trust anchor")
 
+proc encodeALPN(
+    protocols: openArray[string]
+): seq[byte] {.raises: [TLSStreamInitError].} =
+  for protocol in protocols:
+    if protocol.len notin 1 .. 255:
+      raise newException(TLSStreamInitError, "ALPN protocol length must be 1..255")
+    if result.len + protocol.len + 1 > 65535:
+      raise newException(TLSStreamInitError, "ALPN protocol list is too long")
+    result.add(byte(protocol.len))
+    for value in protocol:
+      result.add(byte(value))
+
+proc selectALPN(
+    connection: ptr SSL,
+    selected: ptr ptr uint8,
+    selectedLen: ptr uint8,
+    offered: ptr uint8,
+    offeredLen: cuint,
+    arg: pointer,
+): cint {.cdecl, gcsafe.} =
+  let config = cast[ALPNConfig](arg)
+  # The first list determines preference order. BoringSSL copies the selection
+  # before returning to Nim; config owns this buffer throughout the handshake.
+  if config.protocols.len > 0 and
+      SSL_select_next_proto(
+        selected,
+        selectedLen,
+        addr config.protocols[0],
+        config.protocols.len.cuint,
+        offered,
+        offeredLen,
+      ) == OPENSSL_NPN_NEGOTIATED:
+    return SSL_TLSEXT_ERR_OK
+  if config.failOnMismatch: SSL_TLSEXT_ERR_ALERT_FATAL else: SSL_TLSEXT_ERR_NOACK
+
 proc initStreams(stream: TLSAsyncStream) {.gcsafe.}
 
 proc newTLSStream(
@@ -203,6 +251,8 @@ proc newTLSStream(
     privateKey: TLSPrivateKey,
     certificate: TLSCertificate,
     minVersion, maxVersion: TLSVersion,
+    alpnProtocols: openArray[string],
+    failOnAlpnMismatch: bool,
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
   if minVersion > maxVersion:
     raise newException(TLSStreamInitError, "Invalid TLS version range")
@@ -216,6 +266,8 @@ proc newTLSStream(
     '\0' in serverName
   ):
     raise newException(TLSStreamInitError, "Trust anchors and server name are required")
+  let alpn =
+    ALPNConfig(protocols: encodeALPN(alpnProtocols), failOnMismatch: failOnAlpnMismatch)
   ERR_clear_error()
   let context = SSL_CTX_new(TLS_method())
   if context == nil:
@@ -240,11 +292,21 @@ proc newTLSStream(
     SSL_CTX_set_cert_store(context, trustAnchors.handle)
     SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nil)
 
+  if server:
+    SSL_CTX_set_alpn_select_cb(context, selectALPN, cast[pointer](alpn))
+  elif alpn.protocols.len > 0:
+    # Unlike most SSL APIs, zero means success here.
+    if SSL_CTX_set_alpn_protos(
+      context, addr alpn.protocols[0], alpn.protocols.len.csize_t
+    ) != 0:
+      raise newException(TLSStreamInitError, "Could not configure ALPN protocols")
+
   result = TLSAsyncStream(
     rsource: rsource,
     wsource: wsource,
     handshakeLock: newAsyncLock(),
     writeLock: newAsyncLock(),
+    alpn: alpn,
   )
   result.connection.handle = SSL_new(context)
   if result.connection.handle == nil:
@@ -278,10 +340,12 @@ proc newTLSClientAsyncStream*(
     trustAnchors: TrustAnchorStore,
     minVersion = TLSVersion.TLS12,
     maxVersion = TLSVersion.TLS13,
+    alpnProtocols: openArray[string] = [],
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
   ## Create a client with explicit trust anchors and mandatory peer verification.
   newTLSStream(
-    rsource, wsource, false, serverName, trustAnchors, nil, nil, minVersion, maxVersion
+    rsource, wsource, false, serverName, trustAnchors, nil, nil, minVersion, maxVersion,
+    alpnProtocols, false,
   )
 
 proc newTLSServerAsyncStream*(
@@ -291,9 +355,23 @@ proc newTLSServerAsyncStream*(
     certificate: TLSCertificate,
     minVersion = TLSVersion.TLS12,
     maxVersion = TLSVersion.TLS13,
+    flags: set[TLSFlags] = {},
+    alpnProtocols: openArray[string] = [],
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
+  if flags - {TLSFlags.FailOnAlpnMismatch} != {}:
+    raise newException(TLSStreamInitError, "Unsupported TLS server flags")
   newTLSStream(
-    rsource, wsource, true, "", nil, privateKey, certificate, minVersion, maxVersion
+    rsource,
+    wsource,
+    true,
+    "",
+    nil,
+    privateKey,
+    certificate,
+    minVersion,
+    maxVersion,
+    alpnProtocols,
+    TLSFlags.FailOnAlpnMismatch in flags,
   )
 
 proc cancelIO(stream: TLSAsyncStream) {.async: (raises: []).} =
@@ -542,6 +620,15 @@ proc initStreams(stream: TLSAsyncStream) {.gcsafe.} =
   writerVtbl.close = closeWriter
   writerVtbl.finish = finishImpl
   AsyncStreamWriter(stream.writer).init(writerVtbl)
+
+proc getSelectedAlpnProtocol*(stream: TLSAsyncStream): string =
+  ## Return the negotiated ALPN protocol, or an empty string if none was selected.
+  var data: ptr uint8
+  var length: cuint
+  SSL_get0_alpn_selected(stream.connection.handle, addr data, addr length)
+  result = newString(int(length))
+  if length > 0:
+    copyMem(addr result[0], data, int(length))
 
 proc getNegotiatedVersion*(stream: TLSAsyncStream): TLSVersion =
   ## Return the negotiated TLS version after a successful handshake.
