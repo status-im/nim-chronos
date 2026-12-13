@@ -7,7 +7,7 @@
 #  Apache License, version 2.0, (LICENSE-APACHEv2)
 #              MIT license (LICENSE-MIT)
 
-## BoringSSL TLS backend. Application-data I/O is not yet available.
+## BoringSSL TLS streams with explicit trust anchors.
 
 {.push raises: [].}
 
@@ -20,6 +20,8 @@ type
   TLSStreamError* = object of AsyncStreamError
   TLSStreamInitError* = object of TLSStreamError
   TLSStreamHandshakeError* = object of TLSStreamError
+  TLSStreamReadError* = object of TLSStreamError
+  TLSStreamWriteError* = object of TLSStreamError
   TLSStreamProtocolError* = object of TLSStreamError
     errCode*: int
 
@@ -54,8 +56,22 @@ type
     rsource: AsyncStreamReader
     wsource: AsyncStreamWriter
     handshakeLock: AsyncLock
+    writeLock: AsyncLock
+    reader*: TLSStreamReader
+    writer*: TLSStreamWriter
     handshaked*: bool
     error: ref AsyncStreamError
+    readFut: Future[int].Raising([CancelledError, AsyncStreamError])
+    writeFut: Future[void].Raising([CancelledError, AsyncStreamError])
+    inputEpoch: uint64
+    readBuffer: array[16384, byte]
+    writeBuffer: array[16384, byte]
+
+  TLSStreamReader* = ref object of AsyncStreamReader
+    stream: TLSAsyncStream
+
+  TLSStreamWriter* = ref object of AsyncStreamWriter
+    stream: TLSAsyncStream
 
 proc `=destroy`(store: var TrustAnchorStoreObj) =
   X509_STORE_free(store.handle)
@@ -176,6 +192,8 @@ proc init*(
     if X509_STORE_add_cert(result.handle, certificate) != 1:
       raise protocolError("Could not add trust anchor")
 
+proc initStreams(stream: TLSAsyncStream) {.gcsafe.}
+
 proc newTLSStream(
     rsource: AsyncStreamReader,
     wsource: AsyncStreamWriter,
@@ -222,8 +240,12 @@ proc newTLSStream(
     SSL_CTX_set_cert_store(context, trustAnchors.handle)
     SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nil)
 
-  result =
-    TLSAsyncStream(rsource: rsource, wsource: wsource, handshakeLock: newAsyncLock())
+  result = TLSAsyncStream(
+    rsource: rsource,
+    wsource: wsource,
+    handshakeLock: newAsyncLock(),
+    writeLock: newAsyncLock(),
+  )
   result.connection.handle = SSL_new(context)
   if result.connection.handle == nil:
     raise newException(TLSStreamInitError, "Could not allocate TLS connection")
@@ -247,6 +269,7 @@ proc newTLSStream(
       serverName.len.csize_t,
     )
     SSL_set_connect_state(result.connection.handle)
+  result.initStreams()
 
 proc newTLSClientAsyncStream*(
     rsource: AsyncStreamReader,
@@ -273,6 +296,74 @@ proc newTLSServerAsyncStream*(
     rsource, wsource, true, "", nil, privateKey, certificate, minVersion, maxVersion
   )
 
+proc cancelIO(stream: TLSAsyncStream) {.async: (raises: []).} =
+  let readFut = move(stream.readFut)
+  let writeFut = move(stream.writeFut)
+  if readFut != nil:
+    await readFut.cancelAndWait()
+  if writeFut != nil:
+    await writeFut.cancelAndWait()
+
+proc failIO(
+    stream: TLSAsyncStream, error: ref AsyncStreamError
+) {.async: (raises: []).} =
+  if stream.error == nil:
+    stream.error = error
+  if not stream.reader.closed():
+    stream.reader.setError(stream.error)
+  if not stream.writer.closed():
+    stream.writer.setError(stream.error)
+  await stream.cancelIO()
+
+proc pump(
+    stream: TLSAsyncStream, needRead: bool
+) {.async: (raises: [CancelledError, AsyncStreamError]).} =
+  # Multiple callers can drive the connection. Consume each transport completion
+  # once and retain separate buffers until its read/write has finished.
+  let inputEpoch = stream.inputEpoch
+  while true:
+    if stream.error != nil:
+      raise stream.error
+    var received = false
+    if stream.readFut != nil and stream.readFut.finished():
+      let pending = move(stream.readFut)
+      if pending.failed() or pending.cancelled():
+        raise newException(TLSStreamReadError, pending.error.msg)
+      if pending.value == 0:
+        raise newException(TLSStreamReadError, "Unexpected EOF in TLS stream")
+      if BIO_write(
+        SSL_get_rbio(stream.connection.handle),
+        addr stream.readBuffer[0],
+        pending.value.cint,
+      ) != pending.value.cint:
+        raise newException(TLSStreamReadError, "Could not buffer TLS input")
+      inc stream.inputEpoch
+      received = true
+    if stream.writeFut != nil and stream.writeFut.finished():
+      let pending = move(stream.writeFut)
+      if pending.failed() or pending.cancelled():
+        raise newException(TLSStreamWriteError, pending.error.msg)
+    let outgoing = SSL_get_wbio(stream.connection.handle)
+    if stream.writeFut == nil and BIO_pending(outgoing) > 0:
+      let count =
+        BIO_read(outgoing, addr stream.writeBuffer[0], stream.writeBuffer.len.cint)
+      if count <= 0:
+        raise newException(TLSStreamWriteError, "Could not drain TLS output")
+      stream.writeFut = stream.wsource.write(addr stream.writeBuffer[0], count.int)
+    if needRead and (received or stream.inputEpoch != inputEpoch):
+      return
+    if not needRead and stream.writeFut == nil:
+      return
+    if needRead and stream.readFut == nil:
+      stream.readFut =
+        stream.rsource.readOnce(addr stream.readBuffer[0], stream.readBuffer.len)
+    if stream.readFut != nil and stream.writeFut != nil:
+      discard await race(stream.readFut, stream.writeFut)
+    elif stream.writeFut != nil:
+      discard await race(FutureBase(stream.writeFut))
+    else:
+      discard await race(FutureBase(stream.readFut))
+
 proc handshake*(
     stream: TLSAsyncStream
 ) {.async: (raises: [CancelledError, AsyncStreamError]).} =
@@ -286,7 +377,6 @@ proc handshake*(
     return
 
   try:
-    var buffer: array[16384, byte]
     while true:
       ERR_clear_error()
       let status = SSL_do_handshake(stream.connection.handle)
@@ -299,28 +389,159 @@ proc handshake*(
         raise newException(
           TLSStreamHandshakeError, protocolError("TLS handshake failed").msg
         )
-      let outgoing = SSL_get_wbio(stream.connection.handle)
-      while BIO_pending(outgoing) > 0:
-        let count = BIO_read(outgoing, addr buffer[0], buffer.len.cint)
-        if count <= 0:
-          raise newException(TLSStreamHandshakeError, "Could not drain TLS output")
-        await stream.wsource.write(addr buffer[0], int(count))
+      await stream.pump(error == SSL_ERROR_WANT_READ)
       if status == 1:
         stream.handshaked = true
         return
-      if error == SSL_ERROR_WANT_READ:
-        let count = await stream.rsource.readOnce(addr buffer[0], buffer.len)
-        if count == 0:
-          raise newException(TLSStreamHandshakeError, "EOF during TLS handshake")
-        if BIO_write(SSL_get_rbio(stream.connection.handle), addr buffer[0], count.cint) !=
-            count.cint:
-          raise newException(TLSStreamHandshakeError, "Could not buffer TLS input")
   except CancelledError as exc:
-    stream.error = newException(TLSStreamHandshakeError, "TLS handshake cancelled")
+    await stream.failIO(
+      newException(TLSStreamHandshakeError, "TLS handshake cancelled")
+    )
     raise exc
   except AsyncStreamError as exc:
-    stream.error = exc
+    let error = newException(TLSStreamHandshakeError, exc.msg)
+    await stream.failIO(error)
+    raise error
+
+proc readOnce(
+    reader: TLSStreamReader, data: pointer, length: int
+): Future[int] {.async: (raises: [CancelledError, AsyncStreamError]).} =
+  let stream = reader.stream
+  try:
+    await stream.handshake()
+    while true:
+      if stream.error != nil:
+        raise stream.error
+      ERR_clear_error()
+      let count =
+        SSL_read(stream.connection.handle, data, min(length, high(cint).int).cint)
+      let error =
+        if count > 0:
+          SSL_ERROR_NONE
+        else:
+          SSL_get_error(stream.connection.handle, count)
+      case error
+      of SSL_ERROR_NONE:
+        await stream.pump(false)
+        return count.int
+      of SSL_ERROR_ZERO_RETURN:
+        reader.state = AsyncStreamState.Finished
+        return 0
+      of SSL_ERROR_WANT_READ, SSL_ERROR_WANT_WRITE:
+        await stream.pump(error == SSL_ERROR_WANT_READ)
+      else:
+        raise protocolError("TLS read failed")
+  except CancelledError as exc:
+    await stream.failIO(newException(TLSStreamReadError, "TLS read cancelled"))
     raise exc
+  except AsyncStreamError as exc:
+    await stream.failIO(exc)
+    raise exc
+
+proc write(
+    writer: TLSStreamWriter, data: pointer, length: int
+) {.async: (raises: [CancelledError, AsyncStreamError]).} =
+  let stream = writer.stream
+  await stream.writeLock.acquire()
+  defer:
+    stream.writeLock.release2()
+  try:
+    await stream.handshake()
+    var offset = 0
+    while offset < length:
+      if stream.error != nil:
+        raise stream.error
+      ERR_clear_error()
+      # Limit each call to one record to bound the output BIO under backpressure.
+      let count = SSL_write(
+        stream.connection.handle,
+        cast[pointer](cast[uint](data) + uint(offset)),
+        min(length - offset, 16384).cint,
+      )
+      let error =
+        if count > 0:
+          SSL_ERROR_NONE
+        else:
+          SSL_get_error(stream.connection.handle, count)
+      case error
+      of SSL_ERROR_NONE:
+        offset += count.int
+        await stream.pump(false)
+      of SSL_ERROR_WANT_READ, SSL_ERROR_WANT_WRITE:
+        await stream.pump(error == SSL_ERROR_WANT_READ)
+      else:
+        raise protocolError("TLS write failed")
+  except CancelledError as exc:
+    await stream.failIO(newException(TLSStreamWriteError, "TLS write cancelled"))
+    raise exc
+  except AsyncStreamError as exc:
+    await stream.failIO(exc)
+    raise exc
+
+proc finish(
+    writer: TLSStreamWriter
+) {.async: (raises: [CancelledError, AsyncStreamError]).} =
+  let stream = writer.stream
+  await stream.writeLock.acquire()
+  defer:
+    stream.writeLock.release2()
+  try:
+    await stream.handshake()
+    ERR_clear_error()
+    let status = SSL_shutdown(stream.connection.handle)
+    if status < 0:
+      raise protocolError("TLS shutdown failed")
+    # Send close_notify without waiting for the peer's close_notify.
+    await stream.pump(false)
+    writer.state = AsyncStreamState.Finished
+  except CancelledError as exc:
+    await stream.failIO(newException(TLSStreamWriteError, "TLS shutdown cancelled"))
+    raise exc
+  except AsyncStreamError as exc:
+    await stream.failIO(exc)
+    raise exc
+
+proc close(stream: TLSAsyncStream) {.async: (raises: []).} =
+  if stream.reader.closed() and stream.writer.closed():
+    if stream.error == nil:
+      stream.error = newException(TLSStreamError, "TLS stream closed")
+    await stream.cancelIO()
+
+proc initStreams(stream: TLSAsyncStream) {.gcsafe.} =
+  proc readImpl(
+      reader: AsyncStreamReader, data: pointer, length: int
+  ): Future[int] {.async: (raises: [CancelledError, AsyncStreamError], raw: true).} =
+    TLSStreamReader(reader).readOnce(data, length)
+
+  proc writeImpl(
+      writer: AsyncStreamWriter, data: pointer, length: int
+  ) {.async: (raises: [CancelledError, AsyncStreamError], raw: true).} =
+    TLSStreamWriter(writer).write(data, length)
+
+  proc finishImpl(
+      writer: AsyncStreamWriter
+  ) {.async: (raises: [CancelledError, AsyncStreamError], raw: true).} =
+    TLSStreamWriter(writer).finish()
+
+  proc closeReader(reader: AsyncStreamReader) {.async: (raises: [], raw: true).} =
+    TLSStreamReader(reader).stream.close()
+
+  proc closeWriter(writer: AsyncStreamWriter) {.async: (raises: [], raw: true).} =
+    TLSStreamWriter(writer).stream.close()
+
+  stream.reader = TLSStreamReader(
+    stream: stream, rsource: stream.rsource, tsource: stream.rsource.tsource
+  )
+  stream.writer = TLSStreamWriter(
+    stream: stream, wsource: stream.wsource, tsource: stream.wsource.tsource
+  )
+  var readerVtbl = AsyncStreamReaderVtbl.initSimpleVtbl(readImpl)
+  readerVtbl.close = closeReader
+  AsyncStreamReader(stream.reader).init(readerVtbl)
+  var writerVtbl = AsyncStreamWriterVtbl.initSimpleVtbl(writeImpl)
+  writerVtbl.close = closeWriter
+  writerVtbl.finish = finishImpl
+  AsyncStreamWriter(stream.writer).init(writerVtbl)
 
 proc getNegotiatedVersion*(stream: TLSAsyncStream): TLSVersion =
   ## Return the negotiated TLS version after a successful handshake.
