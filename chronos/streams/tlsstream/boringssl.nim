@@ -240,7 +240,28 @@ proc selectALPN(
     return SSL_TLSEXT_ERR_OK
   if config.failOnMismatch: SSL_TLSEXT_ERR_ALERT_FATAL else: SSL_TLSEXT_ERR_NOACK
 
-proc initStreams(stream: TLSAsyncStream) {.gcsafe.}
+proc verifyWithoutAnchor(
+    valid: cint, context: ptr X509_STORE_CTX
+): cint {.cdecl, gcsafe.} =
+  # Match BearSSL's no-anchor validator without disabling expiry, signatures,
+  # key usage, or the separately configured hostname verification.
+  if valid == 1:
+    return 1
+  case X509_STORE_CTX_get_error(context)
+  of X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT, X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
+    let certificate = X509_STORE_CTX_get_current_cert(context)
+    let key = X509_get_pubkey(certificate)
+    if key == nil:
+      return 0
+    result = X509_verify(certificate, key)
+    EVP_PKEY_free(key)
+  of X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY,
+      X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE, X509_V_ERR_CERT_UNTRUSTED:
+    result = 1
+  else:
+    result = 0
+
+proc initStreams(stream: TLSAsyncStream, bufferSize: int) {.gcsafe.}
 
 proc newTLSStream(
     rsource: AsyncStreamReader,
@@ -252,8 +273,11 @@ proc newTLSStream(
     certificate: TLSCertificate,
     minVersion, maxVersion: TLSVersion,
     alpnProtocols: openArray[string],
-    failOnAlpnMismatch: bool,
+    flags: set[TLSFlags],
+    bufferSize: int,
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
+  if bufferSize <= 0:
+    raise newException(TLSStreamInitError, "TLS buffer size must be positive")
   if minVersion > maxVersion:
     raise newException(TLSStreamInitError, "Invalid TLS version range")
   if server and (
@@ -261,13 +285,16 @@ proc newTLSStream(
     certificate.handles.len == 0
   ):
     raise newException(TLSStreamInitError, "Server credentials are required")
-  if not server and (
-    trustAnchors == nil or trustAnchors.handle == nil or serverName.len == 0 or
-    '\0' in serverName
-  ):
-    raise newException(TLSStreamInitError, "Trust anchors and server name are required")
-  let alpn =
-    ALPNConfig(protocols: encodeALPN(alpnProtocols), failOnMismatch: failOnAlpnMismatch)
+  if not server:
+    if trustAnchors == nil or trustAnchors.handle == nil:
+      raise newException(TLSStreamInitError, "Trust anchors are required")
+    if TLSFlags.NoVerifyServerName notin flags and
+        (serverName.len == 0 or '\0' in serverName):
+      raise newException(TLSStreamInitError, "A valid server name is required")
+  let alpn = ALPNConfig(
+    protocols: encodeALPN(alpnProtocols),
+    failOnMismatch: TLSFlags.FailOnAlpnMismatch in flags,
+  )
   ERR_clear_error()
   let context = SSL_CTX_new(TLS_method())
   if context == nil:
@@ -281,16 +308,35 @@ proc newTLSStream(
 
   requireSuccess SSL_CTX_set_min_proto_version(context, uint16(minVersion))
   requireSuccess SSL_CTX_set_max_proto_version(context, uint16(maxVersion))
-  if server:
+  if (privateKey == nil) != (certificate == nil):
+    raise newException(
+      TLSStreamInitError, "Both certificate and privateKey must be provided"
+    )
+  if privateKey != nil and certificate != nil:
+    if privateKey.handle == nil or certificate.handles.len == 0:
+      raise newException(TLSStreamInitError, "Invalid TLS credentials")
     requireSuccess SSL_CTX_use_certificate(context, certificate.handles[0])
     requireSuccess SSL_CTX_use_PrivateKey(context, privateKey.handle)
     requireSuccess SSL_CTX_check_private_key(context)
     for i in 1 ..< certificate.handles.len:
       requireSuccess SSL_CTX_add1_chain_cert(context, certificate.handles[i])
-  else:
+  if server and trustAnchors != nil and trustAnchors.handle == nil:
+    raise newException(TLSStreamInitError, "Invalid trust anchors")
+  if trustAnchors != nil:
     requireSuccess X509_STORE_up_ref(trustAnchors.handle)
     SSL_CTX_set_cert_store(context, trustAnchors.handle)
-    SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nil)
+    if server:
+      var mode = cint(SSL_VERIFY_PEER)
+      if TLSFlags.TolerateNoClientAuth notin flags:
+        mode = mode or SSL_VERIFY_FAIL_IF_NO_PEER_CERT
+      SSL_CTX_set_verify(context, mode, nil)
+    elif TLSFlags.NoVerifyHost in flags:
+      SSL_CTX_set_verify(context, SSL_VERIFY_PEER, verifyWithoutAnchor)
+    else:
+      SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nil)
+
+  if TLSFlags.EnforceServerPref in flags:
+    discard SSL_CTX_set_options(context, uint32(SSL_OP_CIPHER_SERVER_PREFERENCE))
 
   if server:
     SSL_CTX_set_alpn_select_cb(context, selectALPN, cast[pointer](alpn))
@@ -319,19 +365,21 @@ proc newTLSStream(
     raise newException(TLSStreamInitError, "Could not allocate TLS buffers")
   discard BIO_set_mem_eof_return(incoming, -1)
   SSL_set_bio(result.connection.handle, incoming, outgoing)
+  SSL_set_renegotiate_mode(result.connection.handle, ssl_renegotiate_never)
   if server:
     SSL_set_accept_state(result.connection.handle)
   else:
-    requireSuccess SSL_set_tlsext_host_name(
-      result.connection.handle, serverName.cstring
-    )
-    requireSuccess X509_VERIFY_PARAM_set1_host(
-      SSL_get0_param(result.connection.handle),
-      serverName.cstring,
-      serverName.len.csize_t,
-    )
+    if TLSFlags.NoVerifyServerName notin flags:
+      requireSuccess SSL_set_tlsext_host_name(
+        result.connection.handle, serverName.cstring
+      )
+      requireSuccess X509_VERIFY_PARAM_set1_host(
+        SSL_get0_param(result.connection.handle),
+        serverName.cstring,
+        serverName.len.csize_t,
+      )
     SSL_set_connect_state(result.connection.handle)
-  result.initStreams()
+  result.initStreams(bufferSize)
 
 proc newTLSClientAsyncStream*(
     rsource: AsyncStreamReader,
@@ -341,11 +389,19 @@ proc newTLSClientAsyncStream*(
     minVersion = TLSVersion.TLS12,
     maxVersion = TLSVersion.TLS13,
     alpnProtocols: openArray[string] = [],
+    flags: set[TLSFlags] = {},
+    bufferSize = AsyncStreamDefaultBufferSize,
+    certificate: TLSCertificate = nil,
+    privateKey: TLSPrivateKey = nil,
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
-  ## Create a client with explicit trust anchors and mandatory peer verification.
+  ## Create a TLS client with certificate-chain and hostname verification.
+  if flags -
+      {TLSFlags.NoVerifyHost, TLSFlags.NoVerifyServerName, TLSFlags.NoRenegotiation} !=
+      {}:
+    raise newException(TLSStreamInitError, "Unsupported TLS client flags")
   newTLSStream(
-    rsource, wsource, false, serverName, trustAnchors, nil, nil, minVersion, maxVersion,
-    alpnProtocols, false,
+    rsource, wsource, false, serverName, trustAnchors, privateKey, certificate,
+    minVersion, maxVersion, alpnProtocols, flags, bufferSize,
   )
 
 proc newTLSServerAsyncStream*(
@@ -357,21 +413,18 @@ proc newTLSServerAsyncStream*(
     maxVersion = TLSVersion.TLS13,
     flags: set[TLSFlags] = {},
     alpnProtocols: openArray[string] = [],
+    bufferSize = AsyncStreamDefaultBufferSize,
+    trustAnchors: TrustAnchorStore = nil,
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
-  if flags - {TLSFlags.FailOnAlpnMismatch} != {}:
+  ## Create a TLS server. Providing trust anchors enables client authentication.
+  if flags - {
+    TLSFlags.FailOnAlpnMismatch, TLSFlags.EnforceServerPref, TLSFlags.NoRenegotiation,
+    TLSFlags.TolerateNoClientAuth,
+  } != {}:
     raise newException(TLSStreamInitError, "Unsupported TLS server flags")
   newTLSStream(
-    rsource,
-    wsource,
-    true,
-    "",
-    nil,
-    privateKey,
-    certificate,
-    minVersion,
-    maxVersion,
-    alpnProtocols,
-    TLSFlags.FailOnAlpnMismatch in flags,
+    rsource, wsource, true, "", trustAnchors, privateKey, certificate, minVersion,
+    maxVersion, alpnProtocols, flags, bufferSize,
   )
 
 proc cancelIO(stream: TLSAsyncStream) {.async: (raises: []).} =
@@ -585,7 +638,7 @@ proc close(stream: TLSAsyncStream) {.async: (raises: []).} =
       stream.error = newException(TLSStreamError, "TLS stream closed")
     await stream.cancelIO()
 
-proc initStreams(stream: TLSAsyncStream) {.gcsafe.} =
+proc initStreams(stream: TLSAsyncStream, bufferSize: int) {.gcsafe.} =
   proc readImpl(
       reader: AsyncStreamReader, data: pointer, length: int
   ): Future[int] {.async: (raises: [CancelledError, AsyncStreamError], raw: true).} =
@@ -613,7 +666,7 @@ proc initStreams(stream: TLSAsyncStream) {.gcsafe.} =
   stream.writer = TLSStreamWriter(
     stream: stream, wsource: stream.wsource, tsource: stream.wsource.tsource
   )
-  var readerVtbl = AsyncStreamReaderVtbl.initSimpleVtbl(readImpl)
+  var readerVtbl = AsyncStreamReaderVtbl.initSimpleVtbl(readImpl, bufferSize)
   readerVtbl.close = closeReader
   AsyncStreamReader(stream.reader).init(readerVtbl)
   var writerVtbl = AsyncStreamWriterVtbl.initSimpleVtbl(writeImpl)

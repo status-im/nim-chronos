@@ -9,7 +9,7 @@
 # Requires boringssl 0.0.17 and a C++ linker. Example (Linux/GCC):
 # nim c -r -d:chronosTLSBackend=boringssl --path:/path/to/nim-boringssl --gcc.linkerexe:g++ tests/testtlscredentials.nim
 
-import std/[strutils, sequtils]
+import std/[strutils, sequtils, base64]
 import unittest2
 import pkg/boringssl
 import ../chronos/config
@@ -101,9 +101,15 @@ proc handshakePair(
     maximum: TLSVersion,
     name = "chronos-server-test.com",
     roots = serverCert,
+    serverPem = serverCert,
     clientAlpn: seq[string] = @[],
     serverAlpn: seq[string] = @[],
     serverFlags: set[TLSFlags] = {},
+    clientFlags: set[TLSFlags] = {},
+    clientKey = "",
+    clientCert = "",
+    clientRoots = "",
+    bufferSize = AsyncStreamDefaultBufferSize,
     action: proc(client, server: TLSAsyncStream): Future[void] {.gcsafe, raises: [].} =
       nil,
 ): Future[void] {.async.} =
@@ -119,16 +125,30 @@ proc handshakePair(
   var client, server: TLSAsyncStream
   try:
     client = newTLSClientAsyncStream(
-      cr, cw, name, TrustAnchorStore.init(roots), alpnProtocols = clientAlpn
+      cr,
+      cw,
+      name,
+      TrustAnchorStore.init(roots),
+      alpnProtocols = clientAlpn,
+      flags = clientFlags,
+      bufferSize = bufferSize,
+      privateKey = (if clientKey.len > 0: TLSPrivateKey.init(clientKey)
+      else: nil),
+      certificate = (if clientCert.len > 0: TLSCertificate.init(clientCert)
+      else: nil),
     )
     server = newTLSServerAsyncStream(
       sr,
       sw,
       TLSPrivateKey.init(serverKey),
-      TLSCertificate.init(serverCert),
+      TLSCertificate.init(serverPem),
       maxVersion = maximum,
       flags = serverFlags,
       alpnProtocols = serverAlpn,
+      bufferSize = bufferSize,
+      trustAnchors =
+        (if clientRoots.len > 0: TrustAnchorStore.init(clientRoots)
+        else: nil),
     )
     clientHandshake = client.handshake()
     serverHandshake = server.handshake()
@@ -168,6 +188,97 @@ proc handshakePair(
     await outgoing.closeWait()
     await incoming.closeWait()
     await listener.closeWait()
+
+suite "BoringSSL/TLS verification flags and client credentials":
+  setup:
+    let counters = getTrackerCounters()
+  teardown:
+    checkLeaks(counters)
+
+  asyncTest "NoVerifyServerName retains chain verification":
+    await handshakePair(
+      TLSVersion.TLS13, name = "", clientFlags = {TLSFlags.NoVerifyServerName}
+    )
+    expect TLSStreamHandshakeError:
+      await handshakePair(
+        TLSVersion.TLS13,
+        name = "wrong.example",
+        roots = ecCert,
+        clientFlags = {TLSFlags.NoVerifyServerName},
+      )
+
+  asyncTest "NoVerifyHost retains hostname verification":
+    await handshakePair(
+      TLSVersion.TLS13, roots = ecCert, clientFlags = {TLSFlags.NoVerifyHost}
+    )
+    expect TLSStreamHandshakeError:
+      await handshakePair(
+        TLSVersion.TLS13,
+        name = "wrong.example",
+        roots = ecCert,
+        clientFlags = {TLSFlags.NoVerifyHost},
+      )
+
+  asyncTest "NoVerifyHost does not bypass certificate signatures":
+    var der = tls.pemDecode(serverCert)[0].data
+    der[^1] = der[^1] xor 1
+    let corrupted =
+      "-----BEGIN CERTIFICATE-----\n" & encode(der) & "\n-----END CERTIFICATE-----\n"
+    expect TLSStreamHandshakeError:
+      await handshakePair(
+        TLSVersion.TLS13,
+        serverPem = corrupted,
+        roots = ecCert,
+        clientFlags = {TLSFlags.NoVerifyHost},
+      )
+
+  asyncTest "both verification flags accept an unanchored unnamed server":
+    await handshakePair(
+      TLSVersion.TLS13,
+      name = "",
+      roots = ecCert,
+      clientFlags = {TLSFlags.NoVerifyHost, TLSFlags.NoVerifyServerName},
+    )
+
+  asyncTest "RSA and EC client authentication":
+    for version in [TLSVersion.TLS12, TLSVersion.TLS13]:
+      await handshakePair(
+        version,
+        clientKey = serverKey,
+        clientCert = serverCert,
+        clientRoots = serverCert,
+      )
+      await handshakePair(
+        version, clientKey = ecKey, clientCert = ecCert, clientRoots = ecCert
+      )
+
+  asyncTest "required client authentication rejects missing or untrusted credentials":
+    expect TLSStreamHandshakeError:
+      await handshakePair(TLSVersion.TLS13, clientRoots = ecCert)
+    expect TLSStreamHandshakeError:
+      await handshakePair(
+        TLSVersion.TLS13,
+        clientKey = serverKey,
+        clientCert = serverCert,
+        clientRoots = ecCert,
+      )
+
+  asyncTest "optional client authentication accepts no certificate":
+    await handshakePair(
+      TLSVersion.TLS13,
+      clientRoots = ecCert,
+      serverFlags = {
+        TLSFlags.TolerateNoClientAuth, TLSFlags.EnforceServerPref,
+        TLSFlags.NoRenegotiation,
+      },
+    )
+
+  asyncTest "small application buffers":
+    proc exchange(client, server: TLSAsyncStream) {.async.} =
+      await client.writer.write("message\r\n")
+      check (await server.reader.readLine()) == "message"
+
+    await handshakePair(TLSVersion.TLS13, bufferSize = 1, action = exchange)
 
 suite "BoringSSL/TLS ALPN":
   setup:
@@ -384,6 +495,26 @@ suite "BoringSSL/TLS handshake":
         cert,
         minVersion = TLSVersion.TLS13,
         maxVersion = TLSVersion.TLS12,
+      )
+    for size in [0, -1]:
+      expect TLSStreamInitError:
+        discard
+          newTLSClientAsyncStream(nil, nil, "example.com", roots, bufferSize = size)
+      expect TLSStreamInitError:
+        discard newTLSServerAsyncStream(nil, nil, key, cert, bufferSize = size)
+    expect TLSStreamInitError:
+      discard
+        newTLSClientAsyncStream(nil, nil, "example.com", roots, certificate = cert)
+    expect TLSStreamInitError:
+      discard newTLSClientAsyncStream(nil, nil, "example.com", roots, privateKey = key)
+    expect TLSStreamInitError:
+      discard newTLSClientAsyncStream(
+        nil,
+        nil,
+        "example.com",
+        roots,
+        certificate = cert,
+        privateKey = TLSPrivateKey.init(ecKey),
       )
     for name in ["", "example.com\0other"]:
       expect TLSStreamInitError:
