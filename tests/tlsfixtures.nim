@@ -15,13 +15,16 @@ import ../chronos/unittest2/asynctests
 export tlsstream, asynctests
 
 # Reuse credentials without importing another module's test suites.
-func fixture(name: string): string =
-  const source = staticRead("testasyncstream.nim")
+func credentialFixture*(data, name: string): string =
+  let source = data.replace("\r\n", "\n")
   let start = source.find("const " & name & " = \"\"\"")
   doAssert start >= 0
   let first = source.find('\n', start) + 1
   let last = source.find("\"\"\"", first)
   source[first ..< last]
+
+func fixture(name: string): string =
+  credentialFixture(staticRead("testasyncstream.nim"), name)
 
 const
   rsaKey* = fixture("SelfSignedRsaKey")
@@ -88,6 +91,7 @@ proc handshakePair*(
     cert: TLSCertificate = nil,
     session: TestSession = nil,
     trustStore: TrustAnchorStore = nil,
+    actionTimeout = 5.seconds,
     action: proc(client, server: TLSAsyncStream): Future[void] {.gcsafe, raises: [].} =
       nil,
 ): Future[void] {.async.} =
@@ -194,7 +198,7 @@ proc handshakePair*(
     await client.handshake()
     await server.handshake()
     if action != nil:
-      await action(client, server).wait(5.seconds)
+      await action(client, server).wait(actionTimeout)
   finally:
     if concurrentHandshake != nil:
       await noCancel(concurrentHandshake.cancelAndWait())

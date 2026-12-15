@@ -15,6 +15,14 @@ import ../chronos/streams/tlsstream as tls
 {.used.}
 
 suite "TLS credentials":
+  test "load fixtures from CRLF checkouts":
+    const source = staticRead("testasyncstream.nim").replace("\r\n", "\n")
+    let windowsSource = source.replace("\n", "\r\n")
+    for name in ["SelfSignedRsaKey", "SelfSignedEcKey"]:
+      check TLSPrivateKey.init(credentialFixture(windowsSource, name)) != nil
+    for name in ["SelfSignedRsaCert", "SelfSignedEcCert"]:
+      check TLSCertificate.init(credentialFixture(windowsSource, name)) != nil
+
   test "load RSA and EC PKCS8 keys as PEM and DER":
     for pem in [rsaKey, ecKey]:
       check TLSPrivateKey.init(pem) != nil
@@ -372,7 +380,8 @@ suite "TLS application I/O":
         )
 
     for version in tlsVersions:
-      await handshakePair(version, action = exchange)
+      # Debug builds on macOS need more time for multi-megabyte BIO pumping.
+      await handshakePair(version, action = exchange, actionTimeout = 30.seconds)
 
   asyncTest "concurrent writes are not interleaved":
     proc exchange(client, server: TLSAsyncStream) {.async.} =
