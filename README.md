@@ -67,6 +67,10 @@ BoringSSL is built from source with the application and requires Nim 2.0 or newe
 and a C++ toolchain. The backend links the platform's C++ runtime automatically.
 Use `-d:chronosTLSBackend=bearssl` to select BearSSL instead.
 
+The same test task covers both backends. Run `nimble test` for the default
+backend, or `NIMFLAGS="-d:chronosTLSBackend=boringssl" nimble test` for BoringSSL.
+`NIMFLAGS` supplies compiler flags to the test builds.
+
 Certificate-chain and hostname verification are enabled by default. System PEM
 roots are loaded once per thread; `SSL_CERT_FILE` and `SSL_CERT_DIR` override
 certificate discovery and must be set before the first TLS client is created.
@@ -80,6 +84,15 @@ let tls = newTLSClientAsyncStream(reader, writer, "example.com", roots)
 await tls.handshake()
 # Use tls.reader / tls.writer; close both wrappers and the underlying streams.
 ```
+
+For server-side session resumption, create a `TLSSessionCache` and pass it as
+`cache` when creating each server stream. Reuse the same credential and trust-store
+instances and TLS settings to share session IDs and automatically rotating ticket
+keys. Clients can retain a resumable session with `getSession()`, offer it on a new
+stream with `setSession()` before handshake or I/O, and check `sessionReused()`
+after the handshake. TLS 1.3 tickets arrive after the handshake and are processed
+by reads; use each ticket once. Client sessions are bound to the server name,
+verification flags, and credential and trust-store instances.
 
 `finish()` sends TLS `close_notify`; transport EOF without it is an error.
 

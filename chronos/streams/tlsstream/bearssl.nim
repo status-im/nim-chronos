@@ -21,35 +21,35 @@
 {.push raises: [].}
 
 import stew/ptrops
-import std/sequtils
-import
-  bearssl/[brssl, ec, errors, pem, rsa, ssl, x509],
-  bearssl/certs/cacert
+import bearssl/[brssl, ec, errors, pem, rsa, ssl, x509], bearssl/certs/cacert
 import ../../[asyncloop, asyncsync, config]
 import ../asyncstream, ../../transports/[stream, common]
 
 export asyncloop, asyncsync, asyncstream
 
-const
-  TLSSessionCacheBufferSize* = chronosTLSSessionCacheBufferSize
+const TLSSessionCacheBufferSize* = chronosTLSSessionCacheBufferSize
 
 type
   TLSStreamKind {.pure.} = enum
-    Client, Server
+    Client
+    Server
 
   TLSVersion* {.pure.} = enum
-    TLS10 = 0x0301, TLS11 = 0x0302, TLS12 = 0x0303
+    TLS10 = 0x0301
+    TLS11 = 0x0302
+    TLS12 = 0x0303
 
   TLSFlags* {.pure.} = enum
-    NoVerifyHost,         # Client: Skip remote certificate check
-    NoVerifyServerName,   # Client: Skip Server Name Indication (SNI) check
-    EnforceServerPref,    # Server: Enforce server preferences
-    NoRenegotiation,      # Server: Reject renegotiations requests
-    TolerateNoClientAuth, # Server: Disable strict client authentication
-    FailOnAlpnMismatch    # Server: Fail on application protocol mismatch
+    NoVerifyHost # Client: Skip remote certificate check
+    NoVerifyServerName # Client: Skip Server Name Indication (SNI) check
+    EnforceServerPref # Server: Enforce server preferences
+    NoRenegotiation # Server: Reject renegotiations requests
+    TolerateNoClientAuth # Server: Disable strict client authentication
+    FailOnAlpnMismatch # Server: Fail on application protocol mismatch
 
   TLSKeyType {.pure.} = enum
-    RSA, EC
+    RSA
+    EC
 
   TLSPrivateKey* = ref object
     case kind: TLSKeyType
@@ -79,8 +79,7 @@ type
 
   TLSStreamWriter* = ref object of AsyncStreamWriter
     stream*: TLSAsyncStream
-    lock: AsyncLock
-      # Lock needed to order writes as they are sent to the next layer
+    lock: AsyncLock # Lock needed to order writes as they are sent to the next layer
 
   TLSStreamReader* = ref object of AsyncStreamReader
     case kind: TLSStreamKind
@@ -118,7 +117,7 @@ type
     wlength: csize_t
     error: ref AsyncStreamError
 
-  SomeTLSStreamType* = TLSStreamReader|TLSStreamWriter|TLSAsyncStream
+  SomeTLSStreamType* = TLSStreamReader | TLSStreamWriter | TLSAsyncStream
   SomeTrustAnchorType* = TrustAnchorStore | openArray[X509TrustAnchor]
 
   TLSStreamError* = object of AsyncStreamError
@@ -142,7 +141,7 @@ template engine(s: TLSAsyncStream): ptr SslEngineContext =
   of TLSStreamKind.Client:
     addr s.ccontext.eng
 
-template engine(s: TLSStreamReader|TLSStreamWriter): ptr SslEngineContext =
+template engine(s: TLSStreamReader | TLSStreamWriter): ptr SslEngineContext =
   s.stream.engine()
 
 template newTLSStreamProtocolImpl[T](message: T): ref TLSStreamProtocolError =
@@ -165,41 +164,47 @@ template newTLSStreamProtocolImpl[T](message: T): ref TLSStreamProtocolError =
 proc newTLSStreamProtocolError[T](message: T): ref TLSStreamProtocolError =
   newTLSStreamProtocolImpl(message)
 
-proc raiseTLSStreamProtocolError[T](message: T) {.
-     noreturn, noinline, raises: [TLSStreamProtocolError].} =
+proc raiseTLSStreamProtocolError[T](
+    message: T
+) {.noreturn, noinline, raises: [TLSStreamProtocolError].} =
   raise newTLSStreamProtocolImpl(message)
 
-proc new*(T: typedesc[TrustAnchorStore],
-          anchors: openArray[X509TrustAnchor]): TrustAnchorStore =
+proc new*(
+    T: typedesc[TrustAnchorStore], anchors: openArray[X509TrustAnchor]
+): TrustAnchorStore =
   var res: seq[X509TrustAnchor]
   for anchor in anchors:
     res.add(anchor)
-    doAssert(unsafeAddr(anchor) != unsafeAddr(res[^1]),
-             "Anchors should be copied")
+    doAssert(unsafeAddr(anchor) != unsafeAddr(res[^1]), "Anchors should be copied")
   TrustAnchorStore(anchors: res)
 
 proc dumpState*(state: cuint): string =
   var res = ""
   if (state and SSL_CLOSED) == SSL_CLOSED:
-    if len(res) > 0: res.add(", ")
+    if len(res) > 0:
+      res.add(", ")
     res.add("SSL_CLOSED")
   if (state and SSL_SENDREC) == SSL_SENDREC:
-    if len(res) > 0: res.add(", ")
+    if len(res) > 0:
+      res.add(", ")
     res.add("SSL_SENDREC")
   if (state and SSL_SENDAPP) == SSL_SENDAPP:
-    if len(res) > 0: res.add(", ")
+    if len(res) > 0:
+      res.add(", ")
     res.add("SSL_SENDAPP")
   if (state and SSL_RECVREC) == SSL_RECVREC:
-    if len(res) > 0: res.add(", ")
+    if len(res) > 0:
+      res.add(", ")
     res.add("SSL_RECVREC")
   if (state and SSL_RECVAPP) == SSL_RECVAPP:
-    if len(res) > 0: res.add(", ")
+    if len(res) > 0:
+      res.add(", ")
     res.add("SSL_RECVAPP")
   "{" & res & "}"
 
 template cancelReadWrite(rws: TLSAsyncStream) =
   let cancel =
-    if not(rws.readFut.isNil) and not rws.readFut.finished():
+    if not (rws.readFut.isNil) and not rws.readFut.finished():
       if not (rws.writeFut.isNil) and not rws.writeFut.finished():
         cancelAndWait(move(rws.readFut), move(rws.writeFut))
       else:
@@ -212,9 +217,7 @@ template cancelReadWrite(rws: TLSAsyncStream) =
   if cancel != nil:
     await cancel
 
-template setErrorAndRaise(
-    rws: TLSAsyncStream, error: ref AsyncStreamError
-) =
+template setErrorAndRaise(rws: TLSAsyncStream, error: ref AsyncStreamError) =
   # Failures in any direction in the underlying stream result in the TLS stream
   # being broken in both directions
   rws.cancelReadWrite()
@@ -224,8 +227,9 @@ template setErrorAndRaise(
 
   raise error
 
-proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
-     async: (raises: [CancelledError, AsyncStreamError]).} =
+proc runUntil(
+    rws: TLSAsyncStream, target: cuint
+): Future[void] {.async: (raises: [CancelledError, AsyncStreamError]).} =
   let engine = rws.engine()
 
   while true:
@@ -235,10 +239,10 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
     # reader and writer futures completing and then being processed by the
     # "other" loop
 
-    if not(isNil(rws.reader.error)):
+    if not (isNil(rws.reader.error)):
       raise rws.reader.error
 
-    if not(isNil(rws.writer.error)):
+    if not (isNil(rws.writer.error)):
       raise rws.writer.error
 
     let state = sslEngineCurrentState(engine[])
@@ -255,7 +259,7 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
     # in both directions for example to complete a handshake or key
     # re-negotiation - each read and write might cause further read / write
     # requests from the engine as well as stream errors
-    if not(rws.writeFut.isNil) and rws.writeFut.finished():
+    if not (rws.writeFut.isNil) and rws.writeFut.finished():
       let fut = move(rws.writeFut)
       if fut.failed() or fut.cancelled():
         rws.setErrorAndRaise(
@@ -275,7 +279,7 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
 
       if fut.value == 0:
         rws.eof = true
-        if not(rws.writeFut.isNil) and not(rws.writeFut.finished()):
+        if not (rws.writeFut.isNil) and not (rws.writeFut.finished()):
           await cancelAndWait(move(rws.writeFut))
         break
 
@@ -302,14 +306,17 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
       rws.writeFut = rws.wsource.write(buf, int(rws.wlength))
 
     let readWriteDone =
-      if not(rws.readFut.isNil):
-        if not(rws.writeFut.isNil):
+      if not (rws.readFut.isNil):
+        if not (rws.writeFut.isNil):
           race(rws.readFut, rws.writeFut)
         else:
-          race(FutureBase(rws.readFut)) # await without reading the underlying future outcome
+          race(FutureBase(rws.readFut))
+            # await without reading the underlying future outcome
       else:
-        doAssert not(rws.writeFut.isNil), "We must have created at least one future above"
-        race(FutureBase(rws.writeFut)) # await without reading the underlying future outcome
+        doAssert not (rws.writeFut.isNil),
+          "We must have created at least one future above"
+        race(FutureBase(rws.writeFut))
+          # await without reading the underlying future outcome
     try:
       discard await readWriteDone
     except CancelledError as exc:
@@ -322,8 +329,9 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
 
       raise exc
 
-proc handshake*(rws: TLSAsyncStream): Future[void] {.
-     async: (raises: [CancelledError, AsyncStreamError]).} =
+proc handshake*(
+    rws: TLSAsyncStream
+): Future[void] {.async: (raises: [CancelledError, AsyncStreamError]).} =
   ## Wait until initial TLS handshake has been successfully performed - if this
   ## function is not called, errors will be reported on the first read or write.
   if rws.handshaked:
@@ -445,18 +453,18 @@ proc initWriterVtbl(): AsyncStreamWriterVtbl =
   res
 
 proc newTLSClientAsyncStream*(
-       rsource: AsyncStreamReader,
-       wsource: AsyncStreamWriter,
-       serverName: string,
-       bufferSize = SSL_BUFSIZE_BIDI,
-       minVersion = TLSVersion.TLS12,
-       maxVersion = TLSVersion.TLS12,
-       flags: set[TLSFlags] = {},
-       trustAnchors: SomeTrustAnchorType = MozillaTrustAnchors,
-       certificate: TLSCertificate = nil,
-       privateKey: TLSPrivateKey = nil,
-       alpnProtocols: openArray[string] = []
-     ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
+    rsource: AsyncStreamReader,
+    wsource: AsyncStreamWriter,
+    serverName: string,
+    bufferSize = SSL_BUFSIZE_BIDI,
+    minVersion = TLSVersion.TLS12,
+    maxVersion = TLSVersion.TLS12,
+    flags: set[TLSFlags] = {},
+    trustAnchors: SomeTrustAnchorType = MozillaTrustAnchors,
+    certificate: TLSCertificate = nil,
+    privateKey: TLSPrivateKey = nil,
+    alpnProtocols: openArray[string] = [],
+): TLSAsyncStream {.raises: [TLSStreamInitError].} =
   ## Create new TLS asynchronous stream for outbound (client) connections
   ## using reading stream ``rsource`` and writing stream ``wsource``.
   ##
@@ -483,53 +491,48 @@ proc newTLSClientAsyncStream*(
   ## will use them for client certificate authentication when the server
   ## requests it.
   when trustAnchors is TrustAnchorStore:
-    doAssert(len(trustAnchors.anchors) > 0,
-             "Empty trust anchor list is invalid")
+    doAssert(len(trustAnchors.anchors) > 0, "Empty trust anchor list is invalid")
   else:
     doAssert(len(trustAnchors) > 0, "Empty trust anchor list is invalid")
   var res = TLSAsyncStream(kind: TLSStreamKind.Client)
-  var reader = TLSStreamReader(
-    stream: res,
-    rsource: rsource,
-    tsource: rsource.tsource,
-  )
+  var reader = TLSStreamReader(stream: res, rsource: rsource, tsource: rsource.tsource)
   var writer = TLSStreamWriter(
-    stream: res,
-    lock: newAsyncLock(),
-    wsource: wsource,
-    tsource: wsource.tsource,
+    stream: res, lock: newAsyncLock(), wsource: wsource, tsource: wsource.tsource
   )
   res.reader = reader
   res.writer = writer
 
   if TLSFlags.NoVerifyHost in flags:
     sslClientInitFull(res.ccontext, addr res.x509, nil, 0)
-    x509NoanchorInit(res.xwc,
-                     X509ClassPointerConst(addr res.x509.vtable))
-    sslEngineSetX509(res.ccontext.eng,
-                     X509ClassPointerConst(addr res.xwc.vtable))
+    x509NoanchorInit(res.xwc, X509ClassPointerConst(addr res.x509.vtable))
+    sslEngineSetX509(res.ccontext.eng, X509ClassPointerConst(addr res.xwc.vtable))
   else:
     when trustAnchors is TrustAnchorStore:
       res.trustAnchors = trustAnchors
-      sslClientInitFull(res.ccontext, addr res.x509,
-                        unsafeAddr trustAnchors.anchors[0],
-                        uint(len(trustAnchors.anchors)))
+      sslClientInitFull(
+        res.ccontext,
+        addr res.x509,
+        unsafeAddr trustAnchors.anchors[0],
+        uint(len(trustAnchors.anchors)),
+      )
     else:
-      sslClientInitFull(res.ccontext, addr res.x509,
-                        unsafeAddr trustAnchors[0],
-                        uint(len(trustAnchors)))
+      sslClientInitFull(
+        res.ccontext, addr res.x509, unsafeAddr trustAnchors[0], uint(len(trustAnchors))
+      )
 
   let size = max(SSL_BUFSIZE_BIDI, bufferSize)
   res.sbuffer = newSeq[byte](size)
-  sslEngineSetBuffer(res.ccontext.eng, addr res.sbuffer[0],
-                     csize_t(len(res.sbuffer)), 1)
-  sslEngineSetVersions(res.ccontext.eng, uint16(minVersion),
-                       uint16(maxVersion))
+  sslEngineSetBuffer(
+    res.ccontext.eng, addr res.sbuffer[0], csize_t(len(res.sbuffer)), 1
+  )
+  sslEngineSetVersions(res.ccontext.eng, uint16(minVersion), uint16(maxVersion))
 
   if not isNil(certificate) xor not isNil(privateKey):
-    raise newException(TLSStreamInitError,
+    raise newException(
+      TLSStreamInitError,
       "Both certificate and privateKey must be provided for client " &
-      "certificate authentication")
+        "certificate authentication",
+    )
 
   if not isNil(certificate) and not isNil(privateKey):
     if len(certificate.certs) == 0:
@@ -538,30 +541,36 @@ proc newTLSClientAsyncStream*(
     res.clientPrivateKey = privateKey
     let algo = getSignerAlgo(res.clientCertificate.certs[0])
     if algo == -1:
-      raise newException(TLSStreamInitError,
-                         "Could not decode client certificate")
+      raise newException(TLSStreamInitError, "Could not decode client certificate")
     case privateKey.kind
     of TLSKeyType.RSA:
-      sslClientSetSingleRsa(res.ccontext,
-                            addr res.clientCertificate.certs[0],
-                            len(res.clientCertificate.certs),
-                            addr res.clientPrivateKey.rsakey,
-                            rsaPkcs1SignGetDefault())
+      sslClientSetSingleRsa(
+        res.ccontext,
+        addr res.clientCertificate.certs[0],
+        len(res.clientCertificate.certs),
+        addr res.clientPrivateKey.rsakey,
+        rsaPkcs1SignGetDefault(),
+      )
     of TLSKeyType.EC:
-      sslClientSetSingleEc(res.ccontext,
-                           addr res.clientCertificate.certs[0],
-                           len(res.clientCertificate.certs),
-                           addr res.clientPrivateKey.eckey,
-                           cuint(KEYTYPE_SIGN or KEYTYPE_KEYX),
-                           cuint(algo), ecGetDefault(),
-                           ecdsaSignAsn1GetDefault())
+      sslClientSetSingleEc(
+        res.ccontext,
+        addr res.clientCertificate.certs[0],
+        len(res.clientCertificate.certs),
+        addr res.clientPrivateKey.eckey,
+        cuint(KEYTYPE_SIGN or KEYTYPE_KEYX),
+        cuint(algo),
+        ecGetDefault(),
+        ecdsaSignAsn1GetDefault(),
+      )
 
   if alpnProtocols.len > 0:
     res.alpnProtos = @alpnProtocols
-    res.alpnProtosC = res.alpnProtos.mapIt(cstring(it))
+    for i in 0 ..< res.alpnProtos.len:
+      res.alpnProtosC.add(res.alpnProtos[i].cstring)
 
-    sslEngineSetProtocolNames(res.ccontext.eng, addr res.alpnProtosC[0],
-                              uint(res.alpnProtosC.len))
+    sslEngineSetProtocolNames(
+      res.ccontext.eng, addr res.alpnProtosC[0], uint(res.alpnProtosC.len)
+    )
 
   if TLSFlags.NoVerifyServerName in flags:
     let err = sslClientReset(res.ccontext, nil, 0)
@@ -569,8 +578,7 @@ proc newTLSClientAsyncStream*(
       raise newException(TLSStreamInitError, "Could not initialize TLS layer")
   else:
     if len(serverName) == 0:
-      raise newException(TLSStreamInitError,
-                         "serverName must not be empty string")
+      raise newException(TLSStreamInitError, "serverName must not be empty string")
 
     let err = sslClientReset(res.ccontext, serverName, 0)
     if err == 0:
@@ -581,21 +589,21 @@ proc newTLSClientAsyncStream*(
     init(AsyncStreamWriter(res.writer), vtbl)
   block:
     let vtbl = initReaderVtbl(bufferSize)
-    init(AsyncStreamReader(res.reader),vtbl)
+    init(AsyncStreamReader(res.reader), vtbl)
   res
 
-proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
-                              wsource: AsyncStreamWriter,
-                              privateKey: TLSPrivateKey,
-                              certificate: TLSCertificate,
-                              bufferSize = SSL_BUFSIZE_BIDI,
-                              minVersion = TLSVersion.TLS11,
-                              maxVersion = TLSVersion.TLS12,
-                              cache: TLSSessionCache = nil,
-                              flags: set[TLSFlags] = {},
-                              alpnProtocols: openArray[string] = []
-                              ): TLSAsyncStream {.
-     raises: [TLSStreamInitError, TLSStreamProtocolError].} =
+proc newTLSServerAsyncStream*(
+    rsource: AsyncStreamReader,
+    wsource: AsyncStreamWriter,
+    privateKey: TLSPrivateKey,
+    certificate: TLSCertificate,
+    bufferSize = SSL_BUFSIZE_BIDI,
+    minVersion = TLSVersion.TLS11,
+    maxVersion = TLSVersion.TLS12,
+    cache: TLSSessionCache = nil,
+    flags: set[TLSFlags] = {},
+    alpnProtocols: openArray[string] = [],
+): TLSAsyncStream {.raises: [TLSStreamInitError, TLSStreamProtocolError].} =
   ## Create new TLS asynchronous stream for inbound (server) connections
   ## using reading stream ``rsource`` and writing stream ``wsource``.
   ##
@@ -616,16 +624,9 @@ proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
     raiseTLSStreamProtocolError("Incorrect certificate")
 
   var res = TLSAsyncStream(kind: TLSStreamKind.Server)
-  var reader = TLSStreamReader(
-    stream: res,
-    rsource: rsource,
-    tsource: rsource.tsource,
-  )
+  var reader = TLSStreamReader(stream: res, rsource: rsource, tsource: rsource.tsource)
   var writer = TLSStreamWriter(
-    stream: res,
-    lock: newAsyncLock(),
-    wsource: wsource,
-    tsource: wsource.tsource,
+    stream: res, lock: newAsyncLock(), wsource: wsource, tsource: wsource.tsource
   )
   res.reader = reader
   res.writer = writer
@@ -636,24 +637,33 @@ proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
     let algo = getSignerAlgo(certificate.certs[0])
     if algo == -1:
       raiseTLSStreamProtocolError("Could not decode certificate")
-    sslServerInitFullEc(res.scontext, addr certificate.certs[0],
-                        uint(len(certificate.certs)), cuint(algo),
-                        addr privateKey.eckey)
+    sslServerInitFullEc(
+      res.scontext,
+      addr certificate.certs[0],
+      uint(len(certificate.certs)),
+      cuint(algo),
+      addr privateKey.eckey,
+    )
   elif privateKey.kind == TLSKeyType.RSA:
-    sslServerInitFullRsa(res.scontext, addr certificate.certs[0],
-                         uint(len(certificate.certs)), addr privateKey.rsakey)
+    sslServerInitFullRsa(
+      res.scontext,
+      addr certificate.certs[0],
+      uint(len(certificate.certs)),
+      addr privateKey.rsakey,
+    )
 
   let size = max(SSL_BUFSIZE_BIDI, bufferSize)
   res.sbuffer = newSeq[byte](size)
-  sslEngineSetBuffer(res.scontext.eng, addr res.sbuffer[0],
-                     csize_t(len(res.sbuffer)), 1)
-  sslEngineSetVersions(res.scontext.eng, uint16(minVersion),
-                       uint16(maxVersion))
+  sslEngineSetBuffer(
+    res.scontext.eng, addr res.sbuffer[0], csize_t(len(res.sbuffer)), 1
+  )
+  sslEngineSetVersions(res.scontext.eng, uint16(minVersion), uint16(maxVersion))
 
   if not isNil(cache):
     res.sessionCache = cache
     sslServerSetCache(
-      res.scontext, SslSessionCacheClassPointerConst(addr cache.context.vtable))
+      res.scontext, SslSessionCacheClassPointerConst(addr cache.context.vtable)
+    )
 
   if TLSFlags.EnforceServerPref in flags:
     sslEngineAddFlags(res.scontext.eng, OPT_ENFORCE_SERVER_PREFERENCES)
@@ -666,10 +676,12 @@ proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
 
   if alpnProtocols.len > 0:
     res.alpnProtos = @alpnProtocols
-    res.alpnProtosC = res.alpnProtos.mapIt(cstring(it))
+    for i in 0 ..< res.alpnProtos.len:
+      res.alpnProtosC.add(res.alpnProtos[i].cstring)
 
-    sslEngineSetProtocolNames(res.scontext.eng, addr res.alpnProtosC[0],
-                              uint(res.alpnProtosC.len))
+    sslEngineSetProtocolNames(
+      res.scontext.eng, addr res.alpnProtosC[0], uint(res.alpnProtosC.len)
+    )
 
   let err = sslServerReset(res.scontext)
   if err == 0:
@@ -723,8 +735,9 @@ proc copyKey(src: EcPrivateKey): TLSPrivateKey =
   res.eckey.curve = src.curve
   res
 
-proc init*(tt: typedesc[TLSPrivateKey], data: openArray[byte]): TLSPrivateKey {.
-     raises: [TLSStreamProtocolError].} =
+proc init*(
+    tt: typedesc[TLSPrivateKey], data: openArray[byte]
+): TLSPrivateKey {.raises: [TLSStreamProtocolError].} =
   ## Initialize TLS private key from array of bytes ``data``.
   ##
   ## This procedure initializes private key using raw, DER-encoded format,
@@ -747,8 +760,9 @@ proc init*(tt: typedesc[TLSPrivateKey], data: openArray[byte]): TLSPrivateKey {.
       raiseTLSStreamProtocolError("Unknown key type (" & $keyType & ")")
   res
 
-proc pemDecode*(data: openArray[char]): seq[PEMElement] {.
-     raises: [TLSStreamProtocolError].} =
+proc pemDecode*(
+    data: openArray[char]
+): seq[PEMElement] {.raises: [TLSStreamProtocolError].} =
   ## Decode PEM encoded string and get array of binary blobs.
   if len(data) == 0:
     raiseTLSStreamProtocolError("Empty PEM message")
@@ -789,8 +803,9 @@ proc pemDecode*(data: openArray[char]): seq[PEMElement] {.
       raiseTLSStreamProtocolError("Invalid PEM encoding")
   res
 
-proc init*(tt: typedesc[TLSPrivateKey], data: openArray[char]): TLSPrivateKey {.
-     raises: [TLSStreamProtocolError].} =
+proc init*(
+    tt: typedesc[TLSPrivateKey], data: openArray[char]
+): TLSPrivateKey {.raises: [TLSStreamProtocolError].} =
   ## Initialize TLS private key from string ``data``.
   ##
   ## This procedure initializes private key using unencrypted PKCS#8 PEM
@@ -807,9 +822,9 @@ proc init*(tt: typedesc[TLSPrivateKey], data: openArray[char]): TLSPrivateKey {.
     raiseTLSStreamProtocolError("Could not find private key")
   res
 
-proc init*(tt: typedesc[TLSCertificate],
-           data: openArray[char]): TLSCertificate {.
-     raises: [TLSStreamProtocolError].} =
+proc init*(
+    tt: typedesc[TLSCertificate], data: openArray[char]
+): TLSCertificate {.raises: [TLSStreamProtocolError].} =
   ## Initialize TLS certificates from string ``data``.
   ##
   ## This procedure initializes array of certificates from PEM encoded string.
@@ -820,23 +835,21 @@ proc init*(tt: typedesc[TLSCertificate],
     if item.name == "CERTIFICATE" and len(item.data) > 0:
       let offset = len(res.storage)
       res.storage.add(item.data)
-      let cert = X509Certificate(
-        data: addr res.storage[offset],
-        dataLen: uint(len(item.data))
-      )
+      let cert =
+        X509Certificate(data: addr res.storage[offset], dataLen: uint(len(item.data)))
       let ares = getSignerAlgo(cert)
       if ares == -1:
         raiseTLSStreamProtocolError("Could not decode certificate")
       elif ares != KEYTYPE_RSA and ares != KEYTYPE_EC:
-        raiseTLSStreamProtocolError(
-          "Unsupported signing key type in certificate")
+        raiseTLSStreamProtocolError("Unsupported signing key type in certificate")
       res.certs.add(cert)
   if len(res.storage) == 0:
     raiseTLSStreamProtocolError("Could not find any certificates")
   res
 
-proc init*(tt: typedesc[TLSSessionCache],
-           size: int = TLSSessionCacheBufferSize): TLSSessionCache =
+proc init*(
+    tt: typedesc[TLSSessionCache], size: int = TLSSessionCacheBufferSize
+): TLSSessionCache =
   ## Create new TLS session cache with size ``size``.
   ##
   ## One cached item is near 100 bytes size.

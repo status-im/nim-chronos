@@ -13,7 +13,7 @@
 
 import pkg/boringssl
 import std/ssl_certs
-import ../asyncstream
+import ../asyncstream, ../../config
 
 export asyncstream
 
@@ -23,6 +23,8 @@ when defined(macosx) or defined(ios) or defined(android) or defined(freebsd) or
   {.passl: "-lc++".}
 elif defined(linux) or defined(windows) or defined(netbsd) or defined(dragonfly):
   {.passl: "-lstdc++".}
+
+const TLSSessionCacheBufferSize* = chronosTLSSessionCacheBufferSize
 
 type
   TLSStreamError* = object of AsyncStreamError
@@ -68,6 +70,28 @@ type
 
   TrustAnchorStore* = ref TrustAnchorStoreObj
 
+  TLSSessionCacheObj = object
+    context: ptr SSL_CTX
+    alpn: ALPNConfig
+    privateKey: TLSPrivateKey
+    certificate: TLSCertificate
+    trustAnchors: TrustAnchorStore
+    flags: set[TLSFlags]
+    minVersion, maxVersion: TLSVersion
+    capacity: int
+
+  TLSSessionCache* = ref TLSSessionCacheObj
+
+  TLSSessionObj = object
+    handle: ptr SSL_SESSION
+    serverName: string
+    flags: set[TLSFlags]
+    trustAnchors: TrustAnchorStore
+    privateKey: TLSPrivateKey
+    certificate: TLSCertificate
+
+  TLSSession* = ref TLSSessionObj
+
   TLSConnectionObj = object
     handle: ptr SSL
 
@@ -78,6 +102,13 @@ type
     handshakeLock: AsyncLock
     writeLock: AsyncLock
     alpn: ALPNConfig
+    session: TLSSession
+    serverName: string
+    flags: set[TLSFlags]
+    handshakeStarted: bool
+    trustAnchors: TrustAnchorStore
+    privateKey: TLSPrivateKey
+    certificate: TLSCertificate
     reader*: TLSStreamReader
     writer*: TLSStreamWriter
     handshaked*: bool
@@ -107,6 +138,46 @@ proc `=destroy`(cert: var TLSCertificateObj) =
   for handle in cert.handles:
     X509_free(handle)
   `=destroy`(cert.handles)
+
+proc `=destroy`(session: var TLSSessionObj) =
+  SSL_SESSION_free(session.handle)
+  `=destroy`(session.serverName)
+  `=destroy`(session.trustAnchors)
+  `=destroy`(session.privateKey)
+  `=destroy`(session.certificate)
+
+proc `=destroy`(cache: var TLSSessionCacheObj) =
+  SSL_CTX_free(cache.context)
+  `=destroy`(cache.alpn)
+  `=destroy`(cache.privateKey)
+  `=destroy`(cache.certificate)
+  `=destroy`(cache.trustAnchors)
+
+proc init*(
+    T: typedesc[TLSSessionCache], size = TLSSessionCacheBufferSize
+): TLSSessionCache {.raises: [TLSStreamInitError].} =
+  ## Share server sessions and rotating ticket keys between connections using
+  ## the same credential and trust-store instances and TLS settings.
+  ## ``size`` is an approximate byte budget for cached TLS 1.2 session IDs;
+  ## BoringSSL manages ticket encryption and key rotation independently.
+  if size <= 0:
+    raise newException(TLSStreamInitError, "TLS session cache size must be positive")
+  TLSSessionCache(capacity: max(1, size div 100))
+
+proc captureSession(
+    connection: ptr SSL, session: ptr SSL_SESSION
+): cint {.cdecl, gcsafe.} =
+  let stream = cast[TLSAsyncStream](SSL_get_ex_data(connection, 0))
+  if stream != nil and SSL_SESSION_up_ref(session) == 1:
+    stream.session = TLSSession(
+      handle: session,
+      serverName: stream.serverName,
+      flags: stream.flags,
+      trustAnchors: stream.trustAnchors,
+      privateKey: stream.privateKey,
+      certificate: stream.certificate,
+    )
+  0
 
 proc protocolError(message: string): ref TLSStreamProtocolError =
   let code = ERR_peek_last_error()
@@ -311,6 +382,7 @@ proc newTLSStream(
     alpnProtocols: openArray[string],
     flags: set[TLSFlags],
     bufferSize: int,
+    cache: TLSSessionCache,
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
   if bufferSize <= 0:
     raise newException(TLSStreamInitError, "TLS buffer size must be positive")
@@ -389,10 +461,46 @@ proc newTLSStream(
     handshakeLock: newAsyncLock(),
     writeLock: newAsyncLock(),
     alpn: alpn,
+    serverName: serverName,
+    flags: flags,
+    trustAnchors: trustAnchors,
+    privateKey: privateKey,
+    certificate: certificate,
   )
-  result.connection.handle = SSL_new(context)
+  if not server:
+    discard SSL_CTX_set_session_cache_mode(context, SSL_SESS_CACHE_CLIENT)
+    SSL_CTX_sess_set_new_cb(context, captureSession)
+  var selectedContext = context
+  if server and cache != nil:
+    if cache.context != nil and cache.privateKey == privateKey and
+        cache.certificate == certificate and cache.trustAnchors == trustAnchors and
+        cache.flags == flags and cache.minVersion == minVersion and
+        cache.maxVersion == maxVersion and cache.alpn.protocols == alpn.protocols:
+      selectedContext = cache.context
+      result.alpn = cache.alpn
+    else:
+      # A separate context partitions session IDs and ticket keys whenever
+      # credentials or authentication/protocol settings change.
+      discard SSL_CTX_set_session_cache_mode(context, SSL_SESS_CACHE_SERVER)
+      discard SSL_CTX_sess_set_cache_size(context, cache.capacity.culong)
+      const sessionContext = "chronos"
+      requireSuccess SSL_CTX_set_session_id_context(
+        context, cast[ptr uint8](sessionContext.cstring), sessionContext.len.csize_t
+      )
+      requireSuccess SSL_CTX_up_ref(context)
+      SSL_CTX_free(cache.context)
+      cache.context = context
+      cache.alpn = alpn
+      cache.privateKey = privateKey
+      cache.certificate = certificate
+      cache.trustAnchors = trustAnchors
+      cache.flags = flags
+      cache.minVersion = minVersion
+      cache.maxVersion = maxVersion
+  result.connection.handle = SSL_new(selectedContext)
   if result.connection.handle == nil:
     raise newException(TLSStreamInitError, "Could not allocate TLS connection")
+  requireSuccess SSL_set_ex_data(result.connection.handle, 0, cast[pointer](result))
   let incoming = BIO_new(BIO_s_mem())
   let outgoing = BIO_new(BIO_s_mem())
   if incoming == nil or outgoing == nil:
@@ -442,7 +550,7 @@ proc newTLSClientAsyncStream*(
       trustAnchors
   newTLSStream(
     rsource, wsource, false, serverName, roots, privateKey, certificate, minVersion,
-    maxVersion, alpnProtocols, flags, bufferSize,
+    maxVersion, alpnProtocols, flags, bufferSize, nil,
   )
 
 proc newTLSServerAsyncStream*(
@@ -456,6 +564,7 @@ proc newTLSServerAsyncStream*(
     alpnProtocols: openArray[string] = [],
     bufferSize = AsyncStreamDefaultBufferSize,
     trustAnchors: TrustAnchorStore = nil,
+    cache: TLSSessionCache = nil,
 ): TLSAsyncStream {.raises: [TLSStreamInitError].} =
   ## Create a TLS server. Providing trust anchors enables client authentication.
   if flags - {
@@ -465,7 +574,7 @@ proc newTLSServerAsyncStream*(
     raise newException(TLSStreamInitError, "Unsupported TLS server flags")
   newTLSStream(
     rsource, wsource, true, "", trustAnchors, privateKey, certificate, minVersion,
-    maxVersion, alpnProtocols, flags, bufferSize,
+    maxVersion, alpnProtocols, flags, bufferSize, cache,
   )
 
 proc cancelIO(stream: TLSAsyncStream) {.async: (raises: []).} =
@@ -551,6 +660,7 @@ proc handshake*(
   try:
     while true:
       ERR_clear_error()
+      stream.handshakeStarted = true
       let status = SSL_do_handshake(stream.connection.handle)
       let error =
         if status == 1:
@@ -714,6 +824,30 @@ proc initStreams(stream: TLSAsyncStream, bufferSize: int) {.gcsafe.} =
   writerVtbl.close = closeWriter
   writerVtbl.finish = finishImpl
   AsyncStreamWriter(stream.writer).init(writerVtbl)
+
+proc getSession*(stream: TLSAsyncStream): TLSSession =
+  ## Retain the current resumable session after handshake and ticket processing.
+  ## TLS 1.3 tickets arrive after the handshake and are processed by reads.
+  if stream.session != nil and SSL_SESSION_is_resumable(stream.session.handle) == 1:
+    return stream.session
+
+proc setSession*(
+    stream: TLSAsyncStream, session: TLSSession
+) {.raises: [TLSStreamInitError].} =
+  ## Offer a session to the same server with the same verification policy.
+  ## Call before starting handshake or application I/O; TLS 1.3 tickets are single-use.
+  if stream.handshakeStarted or session == nil or session.handle == nil or
+      stream.serverName != session.serverName or stream.flags != session.flags or
+      stream.trustAnchors != session.trustAnchors or
+      stream.privateKey != session.privateKey or
+      stream.certificate != session.certificate:
+    raise newException(TLSStreamInitError, "Invalid TLS resumption session")
+  if SSL_set_session(stream.connection.handle, session.handle) != 1:
+    raise newException(TLSStreamInitError, "Could not set TLS resumption session")
+
+proc sessionReused*(stream: TLSAsyncStream): bool =
+  ## Whether the completed handshake resumed an earlier session.
+  stream.handshaked and SSL_session_reused(stream.connection.handle) == 1
 
 proc getSelectedAlpnProtocol*(stream: TLSAsyncStream): string =
   ## Return the negotiated ALPN protocol, or an empty string if none was selected.

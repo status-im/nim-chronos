@@ -6,7 +6,9 @@
 #  Apache License, version 2.0, (LICENSE-APACHEv2)
 #              MIT license (LICENSE-MIT)
 import unittest2
-import bearssl/[ssl, x509]
+import ../chronos/config
+when chronosTLSBackend == "bearssl":
+  import bearssl/[ssl, x509]
 import stew/byteutils
 import ../chronos/unittest2/asynctests
 import ../chronos/streams/[tlsstream, chunkstream, boundstream]
@@ -162,10 +164,10 @@ GaLrNaHO6A==
 -----END CERTIFICATE-----
 """
 
-let SelfSignedTrustAnchors {.importc: "SelfSignedTAs".}: array[1, X509TrustAnchor]
-let SelfSignedEcTrustAnchors {.importc: "SelfSignedEcTAs".}:
-  array[1, X509TrustAnchor]
-{.compile: "testasyncstream.c".}
+when chronosTLSBackend == "bearssl":
+  import ./tlsfixtures
+  let SelfSignedTrustAnchors = rsaAnchors
+  let SelfSignedEcTrustAnchors = ecAnchors
 
 proc createBigMessage(message: string, size: int): seq[byte] =
   var res = newSeq[byte](size)
@@ -180,8 +182,9 @@ suite "AsyncStream/StreamTransport":
     checkLeaks(counters)
 
   asyncTest "readExactly":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         await wstream.write("000000000011111111112222222222")
@@ -194,8 +197,8 @@ suite "AsyncStream/StreamTransport":
         raiseAssert exc.msg
 
     var buffer = newSeq[byte](10)
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -210,8 +213,9 @@ suite "AsyncStream/StreamTransport":
     await server.join()
 
   asyncTest "readUntil":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         await wstream.write("0000000000NNz1111111111NNz2222222222NNz")
@@ -225,8 +229,8 @@ suite "AsyncStream/StreamTransport":
 
     var buffer = newSeq[byte](13)
     var sep = @[byte('N'), byte('N'), byte('z')]
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -248,8 +252,9 @@ suite "AsyncStream/StreamTransport":
     await server.join()
 
   asyncTest "readLine":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         await wstream.write("0000000000\r\n1111111111\r\n2222222222\r\n")
@@ -261,8 +266,8 @@ suite "AsyncStream/StreamTransport":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -277,8 +282,9 @@ suite "AsyncStream/StreamTransport":
     await server.join()
 
   asyncTest "read":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         await wstream.write("000000000011111111112222222222")
@@ -290,8 +296,8 @@ suite "AsyncStream/StreamTransport":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -304,8 +310,9 @@ suite "AsyncStream/StreamTransport":
     await server.join()
 
   asyncTest "consume":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         await wstream.write("0000000000111111111122222222223333333333")
@@ -317,8 +324,8 @@ suite "AsyncStream/StreamTransport":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -349,8 +356,9 @@ suite "AsyncStream/StreamTransport":
       data: seq[byte]
       syncFut: Future[void]
 
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         try:
           data = await transp.read()
@@ -361,9 +369,9 @@ suite "AsyncStream/StreamTransport":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr},
-                                    bufferSize = MessageSize)
+    var server = createStreamServer(
+      initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr}, bufferSize = MessageSize
+    )
     server.start()
     for message in messages:
       syncFut = newFuture[void]()
@@ -371,7 +379,7 @@ suite "AsyncStream/StreamTransport":
       var transp = await connect(server.localAddress())
       var wstream = newAsyncStreamWriter(transp)
       let fut = wstream.write(message)
-      check not(fut.finished())
+      check not (fut.finished())
       await fut.cancelAndWait()
       when not defined(windows):
         check fut.cancelled()
@@ -388,7 +396,7 @@ suite "AsyncStream/StreamTransport":
         check:
           len(data) < MessageSize
           len(data) >= len(finalMessage) and
-          data[^len(finalMessage) .. ^1] == finalMessage
+            data[^len(finalMessage) .. ^1] == finalMessage
 
     server.stop()
     await server.closeWait()
@@ -400,8 +408,9 @@ suite "AsyncStream/ChunkedStream":
     checkLeaks(counters)
 
   asyncTest "readExactly":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         var wstream2 = newChunkedStreamWriter(wstream)
@@ -426,8 +435,8 @@ suite "AsyncStream/ChunkedStream":
         raiseAssert exc.msg
 
     var buffer = newSeq[byte](10)
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -452,8 +461,9 @@ suite "AsyncStream/ChunkedStream":
     await server.join()
 
   asyncTest "readUntil":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         var wstream2 = newChunkedStreamWriter(wstream)
@@ -478,8 +488,8 @@ suite "AsyncStream/ChunkedStream":
 
     var buffer = newSeq[byte](13)
     var sep = @[byte('N'), byte('N'), byte('z')]
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -511,8 +521,9 @@ suite "AsyncStream/ChunkedStream":
     await server.join()
 
   asyncTest "readLine":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         var wstream2 = newChunkedStreamWriter(wstream)
@@ -532,8 +543,8 @@ suite "AsyncStream/ChunkedStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -558,8 +569,9 @@ suite "AsyncStream/ChunkedStream":
     await server.join()
 
   asyncTest "read":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         var wstream2 = newChunkedStreamWriter(wstream)
@@ -578,8 +590,8 @@ suite "AsyncStream/ChunkedStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -599,11 +611,11 @@ suite "AsyncStream/ChunkedStream":
     await server.join()
 
   asyncTest "consume":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
-        const
-          S4 = @[byte('3'), byte('3'), byte('3'), byte('3'), byte('3')]
+        const S4 = @[byte('3'), byte('3'), byte('3'), byte('3'), byte('3')]
         var wstream = newAsyncStreamWriter(transp)
         var wstream2 = newChunkedStreamWriter(wstream)
 
@@ -629,8 +641,8 @@ suite "AsyncStream/ChunkedStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -664,8 +676,9 @@ suite "AsyncStream/ChunkedStream":
       size = 10240
       message = createBigMessage("ABCDEFGHIJKLMNOP", size)
 
-    proc processClient(server: StreamServer,
-                        transp: StreamTransport) {.async: (raises: []).} =
+    proc processClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         var wbstream = newBoundedStreamWriter(wstream, uint64(size))
@@ -691,8 +704,8 @@ suite "AsyncStream/ChunkedStream":
         raiseAssert exc.msg
 
     let flags = {ServerFlags.ReuseAddr, ServerFlags.TcpNoDelay}
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    processClient, flags = flags)
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), processClient, flags = flags)
     server.start()
     var conn = await connect(server.localAddress())
     try:
@@ -704,33 +717,35 @@ suite "AsyncStream/ChunkedStream":
 
   asyncTest "test vectors":
     const ChunkedVectors = [
-      ["4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n",
-       "Wikipedia in\r\n\r\nchunks."],
-      ["4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n0\r\n\r\n",
-       "Wikipedia in\r\n\r\nchunks."],
-      ["3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key1\"" &
-       "\r\n\r\nA\r\n\r\n" &
-       "3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key2\"" &
-       "\r\n\r\nB\r\n\r\n" &
-       "3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key3\"" &
-       "\r\n\r\nC\r\n\r\n" &
-       "b\r\n--f98f0--\r\n\r\n" &
-       "0\r\n\r\n",
-       "--f98f0\r\nContent-Disposition: form-data; name=\"key1\"" &
-       "\r\n\r\nA\r\n" &
-       "--f98f0\r\nContent-Disposition: form-data; name=\"key2\"" &
-       "\r\n\r\nB\r\n" &
-       "--f98f0\r\nContent-Disposition: form-data; name=\"key3\"" &
-       "\r\n\r\nC\r\n" &
-       "--f98f0--\r\n"
+      [
+        "4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n",
+        "Wikipedia in\r\n\r\nchunks.",
       ],
-      ["4;position=1\r\nWiki\r\n5;position=2\r\npedia\r\nE;position=3\r\n" &
-       " in\r\n\r\nchunks.\r\n0;position=4\r\n\r\n",
-       "Wikipedia in\r\n\r\nchunks."],
+      [
+        "4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n0\r\n\r\n",
+        "Wikipedia in\r\n\r\nchunks.",
+      ],
+      [
+        "3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key1\"" &
+          "\r\n\r\nA\r\n\r\n" &
+          "3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key2\"" &
+          "\r\n\r\nB\r\n\r\n" &
+          "3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key3\"" &
+          "\r\n\r\nC\r\n\r\n" & "b\r\n--f98f0--\r\n\r\n" & "0\r\n\r\n",
+        "--f98f0\r\nContent-Disposition: form-data; name=\"key1\"" & "\r\n\r\nA\r\n" &
+          "--f98f0\r\nContent-Disposition: form-data; name=\"key2\"" & "\r\n\r\nB\r\n" &
+          "--f98f0\r\nContent-Disposition: form-data; name=\"key3\"" & "\r\n\r\nC\r\n" &
+          "--f98f0--\r\n",
+      ],
+      [
+        "4;position=1\r\nWiki\r\n5;position=2\r\npedia\r\nE;position=3\r\n" &
+          " in\r\n\r\nchunks.\r\n0;position=4\r\n\r\n", "Wikipedia in\r\n\r\nchunks.",
+      ],
     ]
     proc checkVector(inputstr: string): Future[string] {.async.} =
-      proc serveClient(server: StreamServer,
-                       transp: StreamTransport) {.async: (raises: []).} =
+      proc serveClient(
+          server: StreamServer, transp: StreamTransport
+      ) {.async: (raises: []).} =
         try:
           var wstream = newAsyncStreamWriter(transp)
           var data = inputstr
@@ -743,8 +758,8 @@ suite "AsyncStream/ChunkedStream":
         except CatchableError as exc:
           raiseAssert exc.msg
 
-      var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                      serveClient, {ReuseAddr})
+      var server =
+        createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
       server.start()
       var transp = await connect(server.localAddress())
       var rstream = newAsyncStreamReader(transp)
@@ -757,30 +772,24 @@ suite "AsyncStream/ChunkedStream":
       await server.join()
       result = ress
 
-    for i in 0..<len(ChunkedVectors):
+    for i in 0 ..< len(ChunkedVectors):
       var r = await checkVector(ChunkedVectors[i][0])
       check:
         r == ChunkedVectors[i][1]
 
   asyncTest "incorrect chunk":
     const IncompleteVectors = [
-      "10000000;\r\n1",
-      "10000000\r\n1",
-      "FFFFFFFF;extension1=value1;extension2=value2\r\n1",
-      "FFFFFFFF\r\n1",
+      "10000000;\r\n1", "10000000\r\n1",
+      "FFFFFFFF;extension1=value1;extension2=value2\r\n1", "FFFFFFFF\r\n1",
     ]
     const ProtocolErrorVectors = [
-      "100000000\r\n1",
-      "10000000 \r\n1",
-      "100000000 ;\r\n",
-      "FFFFFFFF0\r\n1",
-      "FFFFFFFF \r\n1",
-      "FFFFFFFF ;\r\n1",
-      "z\r\n1"
+      "100000000\r\n1", "10000000 \r\n1", "100000000 ;\r\n", "FFFFFFFF0\r\n1",
+      "FFFFFFFF \r\n1", "FFFFFFFF ;\r\n1", "z\r\n1",
     ]
     proc checkVector(inputstr: string) {.async.} =
-      proc serveClient(server: StreamServer,
-                       transp: StreamTransport) {.async: (raises: []).} =
+      proc serveClient(
+          server: StreamServer, transp: StreamTransport
+      ) {.async: (raises: []).} =
         try:
           var wstream = newAsyncStreamWriter(transp)
           var data = inputstr
@@ -793,8 +802,8 @@ suite "AsyncStream/ChunkedStream":
         except CatchableError as exc:
           raiseAssert exc.msg
 
-      var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                      serveClient, {ReuseAddr})
+      var server =
+        createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
       server.start()
       var transp = await connect(server.localAddress())
       var rstream = newAsyncStreamReader(transp)
@@ -832,8 +841,9 @@ suite "AsyncStream/ChunkedStream":
 
   asyncTest "too big chunk header":
     proc checkTooBigChunkHeader(inputstr: seq[byte]) {.async.} =
-      proc serveClient(server: StreamServer,
-                       transp: StreamTransport) {.async: (raises: []).} =
+      proc serveClient(
+          server: StreamServer, transp: StreamTransport
+      ) {.async: (raises: []).} =
         try:
           var wstream = newAsyncStreamWriter(transp)
           await wstream.write(inputstr)
@@ -845,8 +855,8 @@ suite "AsyncStream/ChunkedStream":
         except CatchableError as exc:
           raiseAssert exc.msg
 
-      var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                      serveClient, {ReuseAddr})
+      var server =
+        createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
       server.start()
       var transp = await connect(server.localAddress())
       var rstream = newAsyncStreamReader(transp)
@@ -864,10 +874,10 @@ suite "AsyncStream/ChunkedStream":
     await checkTooBigChunkHeader(data2)
 
   asyncTest "read/write":
-    proc checkVector(inputstr: seq[byte],
-                     chunkSize: int): Future[seq[byte]] {.async.} =
-      proc serveClient(server: StreamServer,
-                       transp: StreamTransport) {.async: (raises: []).} =
+    proc checkVector(inputstr: seq[byte], chunkSize: int): Future[seq[byte]] {.async.} =
+      proc serveClient(
+          server: StreamServer, transp: StreamTransport
+      ) {.async: (raises: []).} =
         try:
           var wstream = newAsyncStreamWriter(transp)
           var wstream2 = newChunkedStreamWriter(wstream)
@@ -889,8 +899,8 @@ suite "AsyncStream/ChunkedStream":
         except CatchableError as exc:
           raiseAssert exc.msg
 
-      var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                      serveClient, {ReuseAddr})
+      var server =
+        createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
       server.start()
       var transp = await connect(server.localAddress())
       var rstream = newAsyncStreamReader(transp)
@@ -913,11 +923,12 @@ suite "AsyncStream/ChunkedStream":
     await testBigData(767309, 4457)
 
   asyncTest "read chunks":
-    proc checkVector(inputstr: seq[byte],
-                     writeChunkSize: int,
-                     readChunkSize: int): Future[seq[byte]] {.async.} =
-      proc serveClient(server: StreamServer,
-                       transp: StreamTransport) {.async: (raises: []).} =
+    proc checkVector(
+        inputstr: seq[byte], writeChunkSize: int, readChunkSize: int
+    ): Future[seq[byte]] {.async.} =
+      proc serveClient(
+          server: StreamServer, transp: StreamTransport
+      ) {.async: (raises: []).} =
         try:
           var wstream = newAsyncStreamWriter(transp)
           var wstream2 = newChunkedStreamWriter(wstream)
@@ -937,14 +948,14 @@ suite "AsyncStream/ChunkedStream":
         except CatchableError as exc:
           raiseAssert exc.msg
 
-      var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                      serveClient, {ReuseAddr})
+      var server =
+        createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
       server.start()
       var transp = await connect(server.localAddress())
       var rstream = newAsyncStreamReader(transp)
       var rstream2 = newChunkedStreamReader(rstream)
       var res: seq[byte]
-      while not(rstream2.atEof()):
+      while not (rstream2.atEof()):
         var chunk = await rstream2.read(readChunkSize)
         res.add(chunk)
       await rstream2.closeWait()
@@ -953,9 +964,7 @@ suite "AsyncStream/ChunkedStream":
       await server.join()
       return res
 
-    proc testChunk(datasize: int,
-                   writeChunkSize: int,
-                   readChunkSize: int) {.async.} =
+    proc testChunk(datasize: int, writeChunkSize: int, readChunkSize: int) {.async.} =
       var data = createBigMessage("REQUESTSTREAMMESSAGE", datasize)
       var check = await checkVector(data, writeChunkSize, readChunkSize)
       check data == check
@@ -979,13 +988,13 @@ suite "AsyncStream/TLSStream":
     var cache = TLSSessionCache.init()
     let testMessage = "TEST MESSAGE"
 
-    proc serveClient(server: StreamServer,
-                     transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
-        var sstream = newTLSServerAsyncStream(reader, writer, key, cert,
-                                              cache = cache)
+        var sstream = newTLSServerAsyncStream(reader, writer, key, cert, cache = cache)
         key = nil
         cert = nil
         cache = nil
@@ -1003,8 +1012,9 @@ suite "AsyncStream/TLSStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ServerFlags.ReuseAddr})
+    var server = createStreamServer(
+      initTAddress("127.0.0.1:0"), serveClient, {ServerFlags.ReuseAddr}
+    )
     server.start()
     var conn = await connect(server.localAddress())
     var creader = newAsyncStreamReader(conn)
@@ -1046,8 +1056,9 @@ suite "AsyncStream/TLSStream":
 
     let key = TLSPrivateKey.init(SelfSignedRsaKey)
     let cert = TLSCertificate.init(SelfSignedRsaCert)
-    proc serveClient(server: StreamServer,
-                     transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
@@ -1064,8 +1075,8 @@ suite "AsyncStream/TLSStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var conn = await connect(server.localAddress())
     var creader = newAsyncStreamReader(conn)
@@ -1082,8 +1093,7 @@ suite "AsyncStream/TLSStream":
     await server.join()
 
   const TestVectors = [
-    ("test", 56, "X509BadServerName"),
-    ("chronos-server-test.com", 62, "X509NotTrusted")
+    ("test", 56, "X509BadServerName"), ("chronos-server-test.com", 62, "X509NotTrusted")
   ]
 
   for testVector in TestVectors:
@@ -1091,8 +1101,9 @@ suite "AsyncStream/TLSStream":
       let key = TLSPrivateKey.init(SelfSignedRsaKey2)
       let cert = TLSCertificate.init(SelfSignedRsaCert2)
 
-      proc serveClient(server: StreamServer,
-                       transp: StreamTransport) {.async: (raises: []).} =
+      proc serveClient(
+          server: StreamServer, transp: StreamTransport
+      ) {.async: (raises: []).} =
         try:
           var reader = newAsyncStreamReader(transp)
           var writer = newAsyncStreamWriter(transp)
@@ -1109,20 +1120,25 @@ suite "AsyncStream/TLSStream":
         except CatchableError as exc:
           raiseAssert $exc.msg
 
-      var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                      serveClient, {ServerFlags.ReuseAddr})
+      var server = createStreamServer(
+        initTAddress("127.0.0.1:0"), serveClient, {ServerFlags.ReuseAddr}
+      )
       server.start()
       var conn = await connect(server.localAddress())
       var creader = newAsyncStreamReader(conn)
       var cwriter = newAsyncStreamWriter(conn)
       # We are using self-signed certificate
-      var cstream =
-        newTLSClientAsyncStream(creader, cwriter, testVector[0])
+      var cstream = newTLSClientAsyncStream(creader, cwriter, testVector[0])
       try:
         discard await cstream.reader.read()
         raiseAssert "should raise"
-      except TLSStreamProtocolError as exc:
-        check exc.errCode == testVector[1]
+      except TLSStreamError as exc:
+        when chronosTLSBackend == "bearssl":
+          check exc of TLSStreamProtocolError
+          if exc of TLSStreamProtocolError:
+            check (ref TLSStreamProtocolError)(exc).errCode == testVector[1]
+        else:
+          check exc of TLSStreamHandshakeError
       await cstream.reader.closeWait()
       await cstream.writer.closeWait()
       await creader.closeWait()
@@ -1141,12 +1157,12 @@ suite "AsyncStream/TLSStream":
     asyncTest "chunks/" & $datasize & "/" & $writeChunkSize & "/" & $readChunkSize:
       let key = TLSPrivateKey.init(SelfSignedRsaKey)
       let cert = TLSCertificate.init(SelfSignedRsaCert)
-      proc checkVector(inputstr: seq[byte],
-                      writeChunkSize: int,
-                      readChunkSize: int): Future[seq[byte]] {.async.} =
-
-        proc serveClient(server: StreamServer,
-                        transp: StreamTransport) {.async: (raises: []).} =
+      proc checkVector(
+          inputstr: seq[byte], writeChunkSize: int, readChunkSize: int
+      ): Future[seq[byte]] {.async.} =
+        proc serveClient(
+            server: StreamServer, transp: StreamTransport
+        ) {.async: (raises: []).} =
           try:
             var reader = newAsyncStreamReader(transp)
             var writer = newAsyncStreamWriter(transp)
@@ -1171,17 +1187,21 @@ suite "AsyncStream/TLSStream":
           except CatchableError as exc:
             raiseAssert exc.msg
 
-        var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                        serveClient, {ServerFlags.ReuseAddr, ServerFlags.TcpNoDelay})
+        var server = createStreamServer(
+          initTAddress("127.0.0.1:0"),
+          serveClient,
+          {ServerFlags.ReuseAddr, ServerFlags.TcpNoDelay},
+        )
         server.start()
-        var conn = await connect(server.localAddress(), flags = {SocketFlags.TcpNoDelay})
+        var conn =
+          await connect(server.localAddress(), flags = {SocketFlags.TcpNoDelay})
         var creader = newAsyncStreamReader(conn)
         var cwriter = newAsyncStreamWriter(conn)
         # We are using self-signed certificate
         let flags = {NoVerifyHost, NoVerifyServerName}
         var cstream = newTLSClientAsyncStream(creader, cwriter, "", flags = flags)
         var res: seq[byte]
-        while not(cstream.reader.atEof()):
+        while not (cstream.reader.atEof()):
           var chunk = await cstream.reader.read(readChunkSize)
           res.add(chunk)
         await cstream.reader.closeWait()
@@ -1201,10 +1221,15 @@ suite "AsyncStream/TLSStream":
   asyncTest "Custom TrustAnchors":
     let key = TLSPrivateKey.init(SelfSignedRsaKey)
     let cert = TLSCertificate.init(SelfSignedRsaCert)
-    let trustAnchors = TrustAnchorStore.new(SelfSignedTrustAnchors)
+    let trustAnchors =
+      when chronosTLSBackend == "bearssl":
+        TrustAnchorStore.new(SelfSignedTrustAnchors)
+      else:
+        TrustAnchorStore.init(SelfSignedRsaCert)
     const testMessage = "Some message\r\n"
-    proc serveClient(server: StreamServer,
-                    transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
@@ -1222,15 +1247,16 @@ suite "AsyncStream/TLSStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var conn = await connect(server.localAddress())
     var creader = newAsyncStreamReader(conn)
     var cwriter = newAsyncStreamWriter(conn)
     let flags = {NoVerifyServerName}
-    var cstream = newTLSClientAsyncStream(creader, cwriter, "", flags = flags,
-      trustAnchors = trustAnchors)
+    var cstream = newTLSClientAsyncStream(
+      creader, cwriter, "", flags = flags, trustAnchors = trustAnchors
+    )
     let res = await cstream.reader.read()
     await cstream.reader.closeWait()
     await cstream.writer.closeWait()
@@ -1238,34 +1264,51 @@ suite "AsyncStream/TLSStream":
     await cwriter.closeWait()
     await conn.closeWait()
     await server.join()
-    check: string.fromBytes(res) == testMessage
+    check:
+      string.fromBytes(res) == testMessage
 
   asyncTest "Client certificate authentication":
     let key = TLSPrivateKey.init(SelfSignedRsaKey)
     let cert = TLSCertificate.init(SelfSignedRsaCert)
     const testMessage = "Client cert test\r\n"
 
-    proc serveClient(server: StreamServer,
-                    transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
-        var sstream = newTLSServerAsyncStream(reader, writer, key, cert,
-          flags = {TLSFlags.NoRenegotiation})
-        # Configure client certificate authentication via BearSSL API.
-        # serverX509 must be stored on TLSAsyncStream to ensure it
-        # outlives the TLS session (BearSSL holds a pointer to it).
-        x509MinimalInitFull(sstream.x509,
-                            unsafeAddr SelfSignedTrustAnchors[0],
-                            uint(len(SelfSignedTrustAnchors)))
-        sslEngineSetDefaultRsavrfy(sstream.scontext.eng)
-        sslEngineSetDefaultEcdsa(sstream.scontext.eng)
-        sslServerSetTrustAnchorNamesAlt(sstream.scontext,
-          unsafeAddr SelfSignedTrustAnchors[0],
-          uint(len(SelfSignedTrustAnchors)))
-        sslEngineSetX509(sstream.scontext.eng,
-          X509ClassPointerConst(addr sstream.x509.vtable))
-        discard sslServerReset(sstream.scontext)
+        let sstream =
+          when chronosTLSBackend == "boringssl":
+            newTLSServerAsyncStream(
+              reader,
+              writer,
+              key,
+              cert,
+              flags = {TLSFlags.NoRenegotiation},
+              trustAnchors = TrustAnchorStore.init(SelfSignedRsaCert),
+            )
+          else:
+            let stream = newTLSServerAsyncStream(
+              reader, writer, key, cert, flags = {TLSFlags.NoRenegotiation}
+            )
+            x509MinimalInitFull(
+              stream.x509,
+              unsafeAddr SelfSignedTrustAnchors[0],
+              uint(len(SelfSignedTrustAnchors)),
+            )
+            sslEngineSetDefaultRsavrfy(stream.scontext.eng)
+            sslEngineSetDefaultEcdsa(stream.scontext.eng)
+            sslServerSetTrustAnchorNamesAlt(
+              stream.scontext,
+              unsafeAddr SelfSignedTrustAnchors[0],
+              uint(len(SelfSignedTrustAnchors)),
+            )
+            sslEngineSetX509(
+              stream.scontext.eng, X509ClassPointerConst(addr stream.x509.vtable)
+            )
+            discard sslServerReset(stream.scontext)
+            stream
         await handshake(sstream)
         await sstream.writer.write(testMessage)
         await sstream.writer.finish()
@@ -1279,15 +1322,16 @@ suite "AsyncStream/TLSStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var conn = await connect(server.localAddress())
     var creader = newAsyncStreamReader(conn)
     var cwriter = newAsyncStreamWriter(conn)
     let flags = {NoVerifyHost, NoVerifyServerName}
-    var cstream = newTLSClientAsyncStream(creader, cwriter, "",
-      flags = flags, certificate = cert, privateKey = key)
+    var cstream = newTLSClientAsyncStream(
+      creader, cwriter, "", flags = flags, certificate = cert, privateKey = key
+    )
     let res = await cstream.reader.read()
     await cstream.reader.closeWait()
     await cstream.writer.closeWait()
@@ -1302,27 +1346,43 @@ suite "AsyncStream/TLSStream":
     let key = TLSPrivateKey.init(SelfSignedEcKey)
     let cert = TLSCertificate.init(SelfSignedEcCert)
     const testMessage = "EC client cert test\r\n"
-    proc serveClient(server: StreamServer,
-                    transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
-        var sstream = newTLSServerAsyncStream(reader, writer, key, cert,
-          flags = {TLSFlags.NoRenegotiation})
-        # Configure client certificate authentication via BearSSL API.
-        # serverX509 must be stored on TLSAsyncStream to ensure it
-        # outlives the TLS session (BearSSL holds a pointer to it).
-        x509MinimalInitFull(sstream.x509,
-                            unsafeAddr SelfSignedEcTrustAnchors[0],
-                            uint(len(SelfSignedEcTrustAnchors)))
-        sslEngineSetDefaultRsavrfy(sstream.scontext.eng)
-        sslEngineSetDefaultEcdsa(sstream.scontext.eng)
-        sslServerSetTrustAnchorNamesAlt(sstream.scontext,
-          unsafeAddr SelfSignedEcTrustAnchors[0],
-          uint(len(SelfSignedEcTrustAnchors)))
-        sslEngineSetX509(sstream.scontext.eng,
-          X509ClassPointerConst(addr sstream.x509.vtable))
-        discard sslServerReset(sstream.scontext)
+        let sstream =
+          when chronosTLSBackend == "boringssl":
+            newTLSServerAsyncStream(
+              reader,
+              writer,
+              key,
+              cert,
+              flags = {TLSFlags.NoRenegotiation},
+              trustAnchors = TrustAnchorStore.init(SelfSignedEcCert),
+            )
+          else:
+            let stream = newTLSServerAsyncStream(
+              reader, writer, key, cert, flags = {TLSFlags.NoRenegotiation}
+            )
+            x509MinimalInitFull(
+              stream.x509,
+              unsafeAddr SelfSignedEcTrustAnchors[0],
+              uint(len(SelfSignedEcTrustAnchors)),
+            )
+            sslEngineSetDefaultRsavrfy(stream.scontext.eng)
+            sslEngineSetDefaultEcdsa(stream.scontext.eng)
+            sslServerSetTrustAnchorNamesAlt(
+              stream.scontext,
+              unsafeAddr SelfSignedEcTrustAnchors[0],
+              uint(len(SelfSignedEcTrustAnchors)),
+            )
+            sslEngineSetX509(
+              stream.scontext.eng, X509ClassPointerConst(addr stream.x509.vtable)
+            )
+            discard sslServerReset(stream.scontext)
+            stream
         await handshake(sstream)
         await sstream.writer.write(testMessage)
         await sstream.writer.finish()
@@ -1336,15 +1396,16 @@ suite "AsyncStream/TLSStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var conn = await connect(server.localAddress())
     var creader = newAsyncStreamReader(conn)
     var cwriter = newAsyncStreamWriter(conn)
     let flags = {NoVerifyHost, NoVerifyServerName}
-    var cstream = newTLSClientAsyncStream(creader, cwriter, "",
-      flags = flags, certificate = cert, privateKey = key)
+    var cstream = newTLSClientAsyncStream(
+      creader, cwriter, "", flags = flags, certificate = cert, privateKey = key
+    )
     let res = await cstream.reader.read()
     await cstream.reader.closeWait()
     await cstream.writer.closeWait()
@@ -1360,13 +1421,15 @@ suite "AsyncStream/TLSStream":
     var cert = TLSCertificate.init(SelfSignedRsaCert)
     var serverAlpn = ""
 
-    proc serveClient(server: StreamServer,
-                     transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
-        var sstream = newTLSServerAsyncStream(reader, writer, key, cert,
-          alpnProtocols = ["h2", "http/1.1"])
+        var sstream = newTLSServerAsyncStream(
+          reader, writer, key, cert, alpnProtocols = ["h2", "http/1.1"]
+        )
         await handshake(sstream)
         serverAlpn = getSelectedAlpnProtocol(sstream)
         await sstream.writer.write(serverAlpn & "\r\n")
@@ -1382,14 +1445,16 @@ suite "AsyncStream/TLSStream":
         raiseAssert exc.msg
 
     let flags = {NoVerifyHost, NoVerifyServerName}
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ServerFlags.ReuseAddr})
+    var server = createStreamServer(
+      initTAddress("127.0.0.1:0"), serveClient, {ServerFlags.ReuseAddr}
+    )
     server.start()
     var conn = await connect(server.localAddress())
     var creader = newAsyncStreamReader(conn)
     var cwriter = newAsyncStreamWriter(conn)
-    var cstream = newTLSClientAsyncStream(creader, cwriter, "",
-      flags = flags, alpnProtocols = ["h2", "http/1.1"])
+    var cstream = newTLSClientAsyncStream(
+      creader, cwriter, "", flags = flags, alpnProtocols = ["h2", "http/1.1"]
+    )
     await handshake(cstream)
     let clientAlpn = getSelectedAlpnProtocol(cstream)
     let res = await cstream.reader.read()
@@ -1411,22 +1476,29 @@ suite "AsyncStream/BoundedStream":
 
   type
     BoundarySizeTest = enum
-      SizeReadWrite, SizeOverflow, SizeIncomplete, SizeEmpty
+      SizeReadWrite
+      SizeOverflow
+      SizeIncomplete
+      SizeEmpty
+
     BoundaryBytesTest = enum
-      BoundaryRead, BoundaryDouble, BoundarySize, BoundaryIncomplete,
+      BoundaryRead
+      BoundaryDouble
+      BoundarySize
+      BoundaryIncomplete
       BoundaryEmpty
 
   for itemComp in [BoundCmp.Equal, BoundCmp.LessOrEqual]:
     for itemSize in [100, 60000]:
-
-      proc boundaryTest(btest: BoundaryBytesTest,
-                        size: int, boundary: seq[byte],
-                        cmp: BoundCmp) {.async.} =
+      proc boundaryTest(
+          btest: BoundaryBytesTest, size: int, boundary: seq[byte], cmp: BoundCmp
+      ) {.async.} =
         var message = createBigMessage("ABCDEFGHIJKLMNOP", size)
         var clientRes = false
 
-        proc processClient(server: StreamServer,
-                           transp: StreamTransport) {.async: (raises: []).} =
+        proc processClient(
+            server: StreamServer, transp: StreamTransport
+        ) {.async: (raises: []).} =
           try:
             var wstream = newAsyncStreamWriter(transp)
             case btest
@@ -1471,8 +1543,8 @@ suite "AsyncStream/BoundedStream":
             raiseAssert exc.msg
 
         let flags = {ServerFlags.ReuseAddr, ServerFlags.TcpNoDelay}
-        var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                        processClient, flags = flags)
+        var server =
+          createStreamServer(initTAddress("127.0.0.1:0"), processClient, flags = flags)
         server.start()
         var conn = await connect(server.localAddress())
         var rstream = newAsyncStreamReader(conn)
@@ -1490,7 +1562,6 @@ suite "AsyncStream/BoundedStream":
           check:
             response1 == message
             response2 == message
-
         of BoundarySize:
           var expectMessage = message
           expectMessage[^2] = 0x2D'u8
@@ -1509,27 +1580,27 @@ suite "AsyncStream/BoundedStream":
           var rbstream = newBoundedStreamReader(rstream, boundary)
           let response = await rbstream.read()
           await rbstream.closeWait()
-          check: len(response) == 0
+          check:
+            len(response) == 0
 
         await rstream.closeWait()
         await conn.closeWait()
         await server.join()
         check clientRes
 
-      proc boundedTest(stest: BoundarySizeTest,
-                       size: int, cmp: BoundCmp) {.async.} =
-        let messagePart = createBigMessage("ABCDEFGHIJKLMNOP",
-                                           int(itemSize) div 10)
+      proc boundedTest(stest: BoundarySizeTest, size: int, cmp: BoundCmp) {.async.} =
+        let messagePart = createBigMessage("ABCDEFGHIJKLMNOP", int(itemSize) div 10)
         var message: seq[byte]
         for i in 0 ..< 10:
           message.add(messagePart)
 
-        proc processClient(server: StreamServer,
-                           transp: StreamTransport) {.async: (raises: []).} =
+        proc processClient(
+            server: StreamServer, transp: StreamTransport
+        ) {.async: (raises: []).} =
           try:
             var wstream = newAsyncStreamWriter(transp)
-            var wbstream = newBoundedStreamWriter(wstream, uint64(size),
-                                                  comparison = cmp)
+            var wbstream =
+              newBoundedStreamWriter(wstream, uint64(size), comparison = cmp)
             case stest
             of SizeReadWrite:
               for i in 0 ..< 10:
@@ -1569,13 +1640,12 @@ suite "AsyncStream/BoundedStream":
             raiseAssert exc.msg
 
         let flags = {ServerFlags.ReuseAddr, ServerFlags.TcpNoDelay}
-        var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                        processClient, flags = flags)
+        var server =
+          createStreamServer(initTAddress("127.0.0.1:0"), processClient, flags = flags)
         server.start()
         var conn = await connect(server.localAddress())
         var rstream = newAsyncStreamReader(conn)
-        var rbstream = newBoundedStreamReader(rstream, uint64(size),
-                                              comparison = cmp)
+        var rbstream = newBoundedStreamReader(rstream, uint64(size), comparison = cmp)
         case stest
         of SizeReadWrite:
           let response = await rbstream.read()
@@ -1584,7 +1654,6 @@ suite "AsyncStream/BoundedStream":
             len(await rbstream.read()) == 0
             rbstream.atEof()
           await rbstream.closeWait()
-
         of SizeOverflow:
           let response = await rbstream.read()
           await rbstream.closeWait()
@@ -1628,27 +1697,32 @@ suite "AsyncStream/BoundedStream":
       asyncTest "BoundedStream(size) empty message test [" & suffix & "]":
         await(boundedTest(SizeEmpty, itemSize, itemComp))
       asyncTest "BoundedStream(boundary) reading test [" & suffix & "]":
-        await(boundaryTest(BoundaryRead, itemSize,
-                             @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp))
+        await(
+          boundaryTest(BoundaryRead, itemSize, @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp)
+        )
       asyncTest "BoundedStream(boundary) double message test [" & suffix & "]":
-        await(boundaryTest(BoundaryDouble, itemSize,
-                             @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp))
-      asyncTest "BoundedStream(size+boundary) reading size-bound test [" &
-           suffix & "]":
-        await(boundaryTest(BoundarySize, itemSize,
-                             @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp))
-      asyncTest "BoundedStream(boundary) reading incomplete test [" &
-           suffix & "]":
-        await(boundaryTest(BoundaryIncomplete, itemSize,
-                             @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp))
-      asyncTest "BoundedStream(boundary) empty message test [" &
-           suffix & "]":
-        await(boundaryTest(BoundaryEmpty, itemSize,
-                             @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp))
+        await(
+          boundaryTest(BoundaryDouble, itemSize, @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp)
+        )
+      asyncTest "BoundedStream(size+boundary) reading size-bound test [" & suffix & "]":
+        await(
+          boundaryTest(BoundarySize, itemSize, @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp)
+        )
+      asyncTest "BoundedStream(boundary) reading incomplete test [" & suffix & "]":
+        await(
+          boundaryTest(
+            BoundaryIncomplete, itemSize, @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp
+          )
+        )
+      asyncTest "BoundedStream(boundary) empty message test [" & suffix & "]":
+        await(
+          boundaryTest(BoundaryEmpty, itemSize, @[0x2D'u8, 0x2D'u8, 0x2D'u8], itemComp)
+        )
 
   asyncTest "BoundedStream(boundary) small buffer test":
-    proc serveClient(server: StreamServer,
-                     transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         await wstream.write("-A--B---C")
@@ -1660,8 +1734,8 @@ suite "AsyncStream/BoundedStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
@@ -1680,8 +1754,9 @@ suite "AsyncStream/BoundedStream":
     await server.join()
 
   asyncTest "BoundedStream(boundary) partial match test":
-    proc serveClient(server: StreamServer,
-                     transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         await wstream.write("A\r\r\nB")
@@ -1693,14 +1768,14 @@ suite "AsyncStream/BoundedStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)
     var rstream2 = newBoundedStreamReader(rstream, "\r\n".toBytes())
     var res: seq[byte]
-    while not(rstream2.atEof()):
+    while not (rstream2.atEof()):
       var chunk = await rstream2.read(3)
       res.add(chunk)
     check res == "A\r".toBytes()
@@ -1710,12 +1785,12 @@ suite "AsyncStream/BoundedStream":
     await server.join()
 
   asyncTest "read small chunks":
-    proc checkVector(inputstr: seq[byte],
-                     writeChunkSize: int,
-                     readChunkSize: int,
-                     cmp: BoundCmp): Future[seq[byte]] {.async.} =
-      proc serveClient(server: StreamServer,
-                       transp: StreamTransport) {.async: (raises: []).} =
+    proc checkVector(
+        inputstr: seq[byte], writeChunkSize: int, readChunkSize: int, cmp: BoundCmp
+    ): Future[seq[byte]] {.async.} =
+      proc serveClient(
+          server: StreamServer, transp: StreamTransport
+      ) {.async: (raises: []).} =
         try:
           var wstream = newAsyncStreamWriter(transp)
           var wstream2 = newBoundedStreamWriter(wstream, uint64(len(inputstr)))
@@ -1736,8 +1811,8 @@ suite "AsyncStream/BoundedStream":
         except CatchableError as exc:
           raiseAssert exc.msg
 
-      var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                      serveClient, {ReuseAddr})
+      var server =
+        createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
       server.start()
       var transp = await connect(server.localAddress())
       var rstream = newAsyncStreamReader(transp)
@@ -1747,10 +1822,9 @@ suite "AsyncStream/BoundedStream":
           uint64(len(inputstr))
         of BoundCmp.LessOrEqual:
           1048576'u64
-      var rstream2 = newBoundedStreamReader(rstream, boundSize,
-                                            comparison = cmp)
+      var rstream2 = newBoundedStreamReader(rstream, boundSize, comparison = cmp)
       var res: seq[byte]
-      while not(rstream2.atEof()):
+      while not (rstream2.atEof()):
         var chunk = await rstream2.read(readChunkSize)
         res.add(chunk)
       await rstream2.closeWait()
@@ -1759,8 +1833,9 @@ suite "AsyncStream/BoundedStream":
       await server.join()
       return res
 
-    proc testSmallChunk(datasize: int, writeChunkSize: int,
-                        readChunkSize: int) {.async.} =
+    proc testSmallChunk(
+        datasize: int, writeChunkSize: int, readChunkSize: int
+    ) {.async.} =
       var data = createBigMessage("0123456789ABCDEFGHI", datasize)
       for cmp in [BoundCmp.Equal, BoundCmp.LessOrEqual]:
         var check = await checkVector(data, writeChunkSize, readChunkSize, cmp)
@@ -1772,13 +1847,15 @@ suite "AsyncStream/BoundedStream":
     await testSmallChunk(767309, 4457, 173)
 
   asyncTest "zero-sized streams":
-    proc serveClient(server: StreamServer,
-                      transp: StreamTransport) {.async: (raises: []).} =
+    proc serveClient(
+        server: StreamServer, transp: StreamTransport
+    ) {.async: (raises: []).} =
       try:
         var wstream = newAsyncStreamWriter(transp)
         var wstream2 = newBoundedStreamWriter(wstream, 0'u64)
         await wstream2.finish()
-        check: wstream2.atEof()
+        check:
+          wstream2.atEof()
         await wstream2.closeWait()
         await wstream.closeWait()
         await transp.closeWait()
@@ -1787,8 +1864,8 @@ suite "AsyncStream/BoundedStream":
       except CatchableError as exc:
         raiseAssert exc.msg
 
-    var server = createStreamServer(initTAddress("127.0.0.1:0"),
-                                    serveClient, {ReuseAddr})
+    var server =
+      createStreamServer(initTAddress("127.0.0.1:0"), serveClient, {ReuseAddr})
     server.start()
     var transp = await connect(server.localAddress())
     var rstream = newAsyncStreamReader(transp)

@@ -83,10 +83,11 @@ task benchmarks, "Run benchmarks":
 
 task test, "Run all tests":
   for args in testArguments:
-    # First run tests with `refc` memory manager.
-    run args & " --mm:refc", "tests/testall"
-    if (NimMajor, NimMinor) >= (2, 2): # ORC on 2.0 is too broken to investigate
-      run args & " --mm:orc", "tests/testall"
+    for path in ["tests/testtlsroots", "tests/testall"]:
+      # First run tests with `refc` memory manager.
+      run args & " --mm:refc", path
+      if (NimMajor, NimMinor) >= (2, 2): # ORC on 2.0 is too broken to investigate
+        run args & " --mm:orc", path
 
   # Make sure benchmarks compile
   for f in walkDirRec("benchmarks"):
@@ -96,15 +97,6 @@ task test, "Run all tests":
   if testSuccessMarker.len > 0:
     # Mobile CI uses this to confirm that the full task reached its end.
     writeFile(testSuccessMarker, "")
-
-task test_boringssl, "Run BoringSSL stream and HTTPS tests":
-  for args in ["--mm:refc", "--mm:orc"]:
-    if args == "--mm:orc" and (NimMajor, NimMinor) < (2, 2):
-      continue
-    for path in [
-      "tests/testtlscredentials", "tests/testhttpclient", "tests/testshttpserver"
-    ]:
-      run args & " -d:chronosTLSBackend=boringssl", path
 
 task test_v3_compat, "Run all tests in v3 compatibility mode":
   for args in testArguments:
