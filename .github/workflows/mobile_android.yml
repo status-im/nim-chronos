@@ -38,6 +38,8 @@ jobs:
         run: |
           toolchain="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "NIMFLAGS=--os:android --cpu:amd64 --cc:clang --clang.path:$toolchain --clang.exe:x86_64-linux-android23-clang --clang.linkerexe:x86_64-linux-android23-clang --passL:-llog" >> "$GITHUB_ENV"
+          # BoringSSL is C++: link with the C++ driver and keep its runtime in the binary
+          echo "NIMFLAGS_BORINGSSL=--os:android --cpu:amd64 --cc:clang --clang.path:$toolchain --clang.exe:x86_64-linux-android23-clang --clang.linkerexe:x86_64-linux-android23-clang++ --passL:-llog --passL:-static-libstdc++" >> "$GITHUB_ENV"
 
       - name: Enable KVM for Android emulator
         run: |
@@ -63,4 +65,8 @@ jobs:
             # The marker is written only after every test configuration finishes.
             rm -f "$NIM_TEST_SUCCESS_MARKER"
             nimble test
+            test -f "$NIM_TEST_SUCCESS_MARKER"
+            # The same suites on the BoringSSL TLS backend
+            rm -f "$NIM_TEST_SUCCESS_MARKER"
+            NIMFLAGS="$NIMFLAGS_BORINGSSL" nimble -y --features:boringssl test_boringssl
             test -f "$NIM_TEST_SUCCESS_MARKER"
