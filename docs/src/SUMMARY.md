@@ -10,6 +10,7 @@
 - [Tips, tricks and best practices](./tips.md)
 - [Porting code to `chronos`](./porting.md)
 - [HTTP server middleware](./http_server_middleware.md)
+- [Choosing the TLS backend](./tls.md)
 
 # Tutorials
 
