@@ -14,8 +14,14 @@
 
 {.push raises: [].}
 
-import ../[asyncloop, asyncsync]
+import ../[asyncloop, asyncsync, config]
 import ./asyncstream
-import ./tls/backend_bearssl
 
-export asyncloop, asyncsync, asyncstream, backend_bearssl
+when chronosBoringSSL:
+  import ./tls/backend_boringssl
+  export backend_boringssl
+else:
+  import ./tls/backend_bearssl
+  export backend_bearssl
+
+export asyncloop, asyncsync, asyncstream
