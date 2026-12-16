@@ -15,6 +15,12 @@ requires "nim >= 1.6.16",
          "stew >= 0.5.0",
          "unittest2 >= 0.2.0"
 
+# TLS on BoringSSL instead of BearSSL. An application opts in with
+# `requires "chronos[boringssl]"`. The package is not in the nimble
+# registry, hence the URL.
+feature "boringssl":
+  requires "https://github.com/vacp2p/nim-boringssl >= 0.0.17"
+
 import os, strutils
 
 let nimc = getEnv("NIMC", "nim") # Which nim compiler to use
@@ -103,6 +109,35 @@ task test, "Run all tests":
   if testSuccessMarker.len > 0:
     # Mobile CI uses this to confirm that the full task reached its end.
     writeFile(testSuccessMarker, "")
+
+task test_boringssl, "Run all tests with the BoringSSL TLS backend":
+  if (NimMajor, NimMinor) < (2, 0):
+    echo "The BoringSSL backend needs Nim 2.0 or newer: nothing to do"
+  else:
+    # BoringSSL is C++ and needs a C++ linker. A cross build names its own
+    # linker in NIMFLAGS.
+    let linker =
+      if defined(windows) or "linkerexe" in flags:
+        ""
+      else:
+        " --clang.linkerexe:clang++ --gcc.linkerexe:g++"
+    # This task calls `nim` itself, so it passes the feature's define itself.
+    let backend =
+      " -d:features.chronos.boringssl" & linker & " " &
+      quoteShell("--nimcache:build/nimcache/boringssl/$projectName")
+    # BoringSSL is compiled from source for every configuration, so this
+    # runs fewer of them than `test`.
+    for args in [
+      "-d:debug -d:chronosDebug -d:useSysAssert -d:useGcAssert",
+      "-d:release",
+    ]:
+      run args & backend & " --mm:refc", "tests/testall"
+      if (NimMajor, NimMinor) >= (2, 2): # ORC on 2.0 is too broken to investigate
+        run args & backend & " --mm:orc", "tests/testall"
+
+    if testSuccessMarker.len > 0:
+      # Mobile CI uses this to confirm that the full task reached its end.
+      writeFile(testSuccessMarker, "")
 
 task test_v3_compat, "Run all tests in v3 compatibility mode":
   for args in testArguments:
