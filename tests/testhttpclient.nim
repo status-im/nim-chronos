@@ -1629,6 +1629,41 @@ suite "HTTP client testing suite":
         res2.isErr() and res2.error == HttpAddressErrorType.MissingHostname
         res2.error.isCriticalError()
 
+  asyncTest "HTTPS request body without length or chunking gets a response":
+    proc process(r: RequestFence): Future[HttpResponseRef] {.
+         async: (raises: [CancelledError]).} =
+      if r.isOk():
+        let request = r.get()
+        try:
+          await request.respond(Http200, "ok")
+        except HttpWriteError as exc:
+          defaultResponse(exc)
+      else:
+        defaultResponse()
+
+    var server = createServer(initTAddress("127.0.0.1:0"), process, true)
+    server.start()
+    let
+      address = server.instance.localAddress()
+      ha = getAddress(address, HttpClientScheme.Secure, "/test")
+      session = createSession(true)
+      request = HttpClientRequestRef.new(session, ha, MethodPost)
+      # No Content-Length and no chunked encoding: `open()` hands out a
+      # writer that passes `finish()` on to the TLS writer.
+      writer = await open(request)
+    await writer.finish()
+    await writer.closeWait()
+    let response = await request.finish()
+    let body = await response.getBodyBytes()
+    check:
+      response.status == 200
+      string.fromBytes(body) == "ok"
+    await response.closeWait()
+    await request.closeWait()
+    await session.closeWait()
+    await server.stop()
+    await server.closeWait()
+
   asyncTest "HTTPS response headers buffer size test":
     const HeadersSize = HttpMaxHeadersSize
     let expectValue =
