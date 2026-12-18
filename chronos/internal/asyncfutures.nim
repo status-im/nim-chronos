@@ -214,6 +214,21 @@ template complete*(future: Future[void]) =
   ## Completes a void ``future``.
   complete(future, getSrcLocation())
 
+template completeOnce*(future: Future[void]) =
+  ## Completes a void ``future`` only if it is still pending.
+  block:
+    let fut = future
+    if not fut.finished():
+      fut.complete()
+
+template completeOnce*[T: not void](future: Future[T], val: chronosSink T) =
+  ## Completes ``future`` with ``val`` only if it is still pending.
+  ## If the future has finished, ``val`` is not evaluated.
+  block:
+    let fut = future
+    if not fut.finished():
+      fut.complete(val)
+
 proc failImpl(
     future: FutureBase, error: ref CatchableError, loc: ptr SrcLoc) =
   if not(future.cancelled()):

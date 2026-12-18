@@ -2675,6 +2675,44 @@ suite "Future[T] behavior test suite":
       future1.finished() == true
       future2.finished() == true
 
+  test "completeOnce preserves the first result":
+    let
+      signal = newFuture[void]()
+      resultFut = newFuture[int]()
+    var lookups, evaluations: int
+
+    proc lookup(): Future[int] =
+      inc lookups
+      resultFut
+
+    proc nextValue(): int =
+      inc evaluations
+      evaluations
+
+    signal.completeOnce()
+    signal.completeOnce()
+    lookup().completeOnce(nextValue())
+    lookup().completeOnce(nextValue())
+    check:
+      signal.completed()
+      resultFut.value == 1
+      lookups == 2
+      evaluations == 1
+
+  test "completeOnce preserves failure and cancellation":
+    let
+      failedFut = newFuture[int]()
+      cancelledFut = newFuture[void]()
+      error = newException(ValueError, "failed")
+    failedFut.fail(error)
+    cancelledFut.cancelSoon()
+    failedFut.completeOnce(1)
+    cancelledFut.completeOnce()
+    check:
+      failedFut.failed()
+      failedFut.error == error
+      cancelledFut.cancelled()
+
   test "Sink with literals":
     # https://github.com/nim-lang/Nim/issues/22175
     let fut = newFuture[string]()
