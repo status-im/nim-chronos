@@ -8,7 +8,7 @@ description   = "Networking framework with async/await support"
 license       = "MIT or Apache License 2.0"
 skipDirs      = @["tests"]
 
-requires "nim >= 1.6.16",
+requires "nim >= 2.0.8",
          "bearssl >= 0.2.14",
          "boringssl >= 0.0.17",
          "httputils >= 0.5.1",
@@ -154,14 +154,14 @@ task test_libbacktrace, "test with libbacktrace":
         run args & " --mm:orc", "tests/testall"
 
 task api_docs, "Generate API documentation":
-  exec nimc & " doc " &
+  exec nimc & " doc " & flags & " " &
     "--git.url:https://github.com/status-im/nim-chronos --git.commit:master --outdir:docs/book/api --project chronos/asyncproc.nim"
-  exec nimc & " doc " &
+  exec nimc & " doc " & flags & " " &
     "--git.url:https://github.com/status-im/nim-chronos --git.commit:master --outdir:docs/book/api --project chronos"
   # Build the docs for modules that aren't part of the main module.
   for item in walkDir("chronos/apps/http"):
     if item.kind == pcFile and item.path.splitFile().ext == ".nim":
-      exec nimc & " doc " &
+      exec nimc & " doc " & flags & " " &
         "--git.url:https://github.com/status-im/nim-chronos --git.commit:master --outdir:docs/book/api/chronos/apps/http " &
         item.path
 
