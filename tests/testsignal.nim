@@ -77,6 +77,11 @@ suite "Signal handling test suite":
   asyncTest "waitSignal(SIGTERM) test":
     check await testWait(SIGTERM)
 
+  asyncTest "waitSignal() cancellation test":
+    let fut = waitSignal(SIGINT)
+    await fut.cancelAndWait()
+    check fut.cancelled()
+
   asyncTest "waitSignal() signal handler restore test":
     when defined(windows):
       skip()
