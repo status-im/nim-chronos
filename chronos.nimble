@@ -10,16 +10,11 @@ skipDirs      = @["tests"]
 
 requires "nim >= 1.6.16",
          "bearssl >= 0.2.14",
+         "boringssl >= 0.0.17",
          "httputils >= 0.5.1",
          "results >= 0.5.0",
          "stew >= 0.5.0",
          "unittest2 >= 0.2.0"
-
-# TLS on BoringSSL instead of BearSSL. An application opts in with
-# `requires "chronos[boringssl]"`. The package is not in the nimble
-# registry, hence the URL.
-feature "boringssl":
-  requires "https://github.com/vacp2p/nim-boringssl >= 0.0.17"
 
 import os, strutils
 
@@ -43,11 +38,20 @@ let testArguments =
       "-d:release -d:chronosPreviewV5",
     ]
 
+# BoringSSL is C++ and needs a C++ linker. A cross build names its own
+# linker in NIMFLAGS.
+let linker =
+  if (NimMajor, NimMinor) < (2, 0) or defined(windows) or "linkerexe" in flags:
+    ""
+  else:
+    " --clang.linkerexe:clang++ --gcc.linkerexe:g++"
+
 let cfg =
   " --styleCheck:usages --styleCheck:error" &
   (if verbose: "" else: " --verbosity:0 --hints:off") &
   " --skipParentCfg --skipUserCfg --outdir:build " &
-  quoteShell("--nimcache:build/nimcache/$projectName")
+  quoteShell("--nimcache:build/nimcache/$projectName") &
+  linker
 
 proc build(args, path: string) =
   exec nimc & " " & lang & " " & cfg & " " & flags & " " & args & " " & path
@@ -110,23 +114,13 @@ task test, "Run all tests":
     # Mobile CI uses this to confirm that the full task reached its end.
     writeFile(testSuccessMarker, "")
 
-task test_boringssl, "Run all tests with the BoringSSL TLS backend":
+task test_bearssl, "Run all tests with the BearSSL TLS backend":
   if (NimMajor, NimMinor) < (2, 0):
-    echo "The BoringSSL backend needs Nim 2.0 or newer: nothing to do"
+    echo "Nim older than 2.0 already uses BearSSL in `test`: nothing to do"
   else:
-    # BoringSSL is C++ and needs a C++ linker. A cross build names its own
-    # linker in NIMFLAGS.
-    let linker =
-      if defined(windows) or "linkerexe" in flags:
-        ""
-      else:
-        " --clang.linkerexe:clang++ --gcc.linkerexe:g++"
-    # This task calls `nim` itself, so it passes the feature's define itself.
     let backend =
-      " -d:features.chronos.boringssl" & linker & " " &
-      quoteShell("--nimcache:build/nimcache/boringssl/$projectName")
-    # BoringSSL is compiled from source for every configuration, so this
-    # runs fewer of them than `test`.
+      " -d:chronosBoringSSL=false " &
+      quoteShell("--nimcache:build/nimcache/bearssl/$projectName")
     for args in [
       "-d:debug -d:chronosDebug -d:useSysAssert -d:useGcAssert",
       "-d:release",

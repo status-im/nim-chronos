@@ -9,8 +9,7 @@
 
 ## TLS stream on top of BoringSSL
 ## <https://boringssl.googlesource.com/boringssl>, through the `boringssl`
-## package. It is used when the `boringssl` nimble feature of chronos is
-## active.
+## package. It is the default TLS backend on Nim 2.0 and newer.
 ##
 ## It offers the TLS stream API of chronos, including
 ## `TrustAnchorStore.new(pem)`, the `trustAnchors` parameter of the server,
