@@ -24,12 +24,25 @@ when chronosBoringSSL:
   var savedSession {.threadvar.}: ptr SSL_SESSION
     ## The last session BoringSSL offered to the test client for reuse.
 
-  proc saveSession(ssl: ptr SSL, session: ptr SSL_SESSION): cint {.cdecl.} =
+  # BoringSSL calls `saveSession`, so its parameters have BoringSSL's C types.
+  {.emit: """/*TYPESECTION*/
+struct ssl_st;
+struct ssl_session_st;
+""".}
+
+  type
+    CSsl {.importc: "struct ssl_st", incompleteStruct.} = object
+    CSslSession {.importc: "struct ssl_session_st", incompleteStruct.} = object
+
+  proc saveSession(ssl: ptr CSsl, session: ptr CSslSession): cint {.cdecl.} =
     # Returning 1 takes ownership of `session`
     if not(isNil(savedSession)):
       SSL_SESSION_free(savedSession)
-    savedSession = session
+    savedSession = cast[ptr SSL_SESSION](session)
     1
+
+  # Through `pointer`, because Nim 2.0 drops a cast between two proc types
+  let saveSessionPtr = cast[pointer](saveSession)
 
   proc dropSavedSession() =
     if not(isNil(savedSession)):
@@ -880,7 +893,8 @@ suite "TLS stream":
       # Let BoringSSL hand resumable sessions to `saveSession`
       discard SSL_CTX_set_session_cache_mode(link.c.tls.handle.ctx,
                                              SSL_SESS_CACHE_CLIENT)
-      SSL_CTX_sess_set_new_cb(link.c.tls.handle.ctx, saveSession)
+      SSL_CTX_sess_set_new_cb(link.c.tls.handle.ctx,
+                              cast[SSL_new_session_cb](saveSessionPtr))
       if not(isNil(offer)):
         doAssert SSL_set_session(link.c.tls.handle.ssl, offer) == 1
       let errors = await link.connectTls()
@@ -950,7 +964,8 @@ suite "TLS stream":
             flags = {NoVerifyHost, NoVerifyServerName})
       discard SSL_CTX_set_session_cache_mode(link.c.tls.handle.ctx,
                                              SSL_SESS_CACHE_CLIENT)
-      SSL_CTX_sess_set_new_cb(link.c.tls.handle.ctx, saveSession)
+      SSL_CTX_sess_set_new_cb(link.c.tls.handle.ctx,
+                              cast[SSL_new_session_cb](saveSessionPtr))
       if not(isNil(offer)):
         doAssert SSL_set_session(link.c.tls.handle.ssl, offer) == 1
       # On TLS 1.3 the client's handshake ends before the server verifies the
