@@ -1226,28 +1226,30 @@ when (chronosEventEngine in ["epoll", "kqueue"]) or defined(windows):
 
   proc waitSignal*(signal: int): Future[void] {.
       async: (raw: true, raises: [AsyncError, CancelledError]).} =
-    var retFuture = newFuture[void]("chronos.waitSignal()")
+    var retFuture = newFuture[void]("chronos.waitSignal()",
+                                    {FutureFlag.OwnCancelSchedule})
+      # We set `OwnCancelSchedule` flag, because we going to cancel `retFuture`
+      # manually at proper time.
     var signalHandle: Opt[SignalHandle]
 
     template getSignalException(e: OSErrorCode): untyped =
       newException(AsyncError, "Could not manipulate signal handler, " &
                    "reason [" & $int(e) & "]: " & osErrorMsg(e))
 
+    proc removeSignalHandle(aftercb: CallbackFunc) =
+      if signalHandle.isSome():
+        let res = removeSignal2(signalHandle.get(), aftercb)
+        signalHandle.reset()
+        if res.isErr():
+          retFuture.fail(getSignalException(res.error()))
+
     proc continuation(udata: pointer) {.gcsafe.} =
       if not(retFuture.finished()):
-        if signalHandle.isSome():
-          let res = removeSignal2(signalHandle.get())
-          if res.isErr():
-            retFuture.fail(getSignalException(res.error()))
-          else:
-            retFuture.complete()
+        removeSignalHandle(proc(_: pointer) = retFuture.complete())
 
     proc cancellation(udata: pointer) {.gcsafe.} =
       if not(retFuture.finished()):
-        if signalHandle.isSome():
-          let res = removeSignal2(signalHandle.get())
-          if res.isErr():
-            retFuture.fail(getSignalException(res.error()))
+        removeSignalHandle(proc(_: pointer) = retFuture.cancelAndSchedule())
 
     signalHandle =
       block:

@@ -621,6 +621,10 @@ when defined(windows):
   proc unregisterWait*(waitHandle: HANDLE): DWORD {.
        stdcall, dynlib: "kernel32", importc: "UnregisterWait", sideEffect.}
 
+  proc unregisterWaitEx*(waitHandle: HANDLE,
+                         completionEvent: HANDLE): WINBOOL {.
+       stdcall, dynlib: "kernel32", importc: "UnregisterWaitEx", sideEffect.}
+
   proc openProcess*(dwDesiredAccess: DWORD, bInheritHandle: WINBOOL,
                     dwProcessId: DWORD): HANDLE {.
        stdcall, dynlib: "kernel32", importc: "OpenProcess", sideEffect.}
