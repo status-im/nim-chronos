@@ -737,10 +737,11 @@ elif defined(windows):
 
   proc removeSignal2*(signalHandle: SignalHandle,
                       aftercb: CallbackFunc = nil): Result[void, OSErrorCode] =
-    ## Remove watching signal ``signal``.
+    ## Stop watching the signal associated with ``signalHandle``.
     ##
-    ## Please note, that release of resources is not completed immediately.
-    ## You can execute ``aftercb`` after all resources got released.
+    ## Pending signal callbacks may still be executed after this procedure
+    ## returns. If specified, ``aftercb`` is called once the wait has been
+    ## unregistered and all pending signal callbacks have returned.
     ? closeWaitable(WaitableHandle(signalHandle))
     WaitableHandle(signalHandle).aftercb = aftercb
     ok()
