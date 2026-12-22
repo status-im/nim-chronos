@@ -451,12 +451,31 @@ template rsource(s: TLSAsyncStream): AsyncStreamReader =
 template wsource(s: TLSAsyncStream): AsyncStreamWriter =
   s.writer.wsource
 
-proc alpnSelect(ssl: ptr SSL, outp: ptr ptr uint8, outLen: ptr uint8,
-                inp: ptr uint8, inLen: cuint, arg: pointer): cint {.cdecl.} =
+# BoringSSL calls `alpnSelect` and `verifyIgnoreTrust`, so their parameters have
+# its C types. `SSL` and `X509_STORE_CTX` are Nim objects, which are other types
+# to a C compiler, and calling a function through a pointer to a function with
+# other parameter types is undefined behavior.
+{.emit: """/*TYPESECTION*/
+struct ssl_st;
+struct x509_store_ctx_st;
+""".}
+
+type
+  CSsl {.importc: "struct ssl_st", incompleteStruct.} = object
+  CStoreCtx {.importc: "struct x509_store_ctx_st", incompleteStruct.} = object
+  ConstByte {.importc: "const unsigned char", incompleteStruct.} = object
+
+  AlpnSelectCb = proc(ssl: ptr SSL, outp: ptr ptr uint8, outLen: ptr uint8,
+                      inp: ptr uint8, inLen: cuint, arg: pointer): cint {.cdecl.}
+
+proc alpnSelect(ssl: ptr CSsl, outp: ptr ptr ConstByte, outLen: ptr uint8,
+                inp: ptr ConstByte, inLen: cuint, arg: pointer): cint {.
+     cdecl.} =
   ## Server side of ALPN. BoringSSL only takes this callback on a context,
   ## and a context may be shared, so the stream is found through the
   ## connection's application data.
-  let rws {.cursor.} = cast[TLSAsyncStream](SSL_get_ex_data(ssl, 0))
+  let rws {.cursor.} =
+    cast[TLSAsyncStream](SSL_get_ex_data(cast[ptr SSL](ssl), 0))
   if isNil(rws) or len(rws.alpnWire) == 0:
     return cint(SSL_TLSEXT_ERR_NOACK)
   # Our order of preference decides, as RFC 7301 recommends.
@@ -471,7 +490,7 @@ proc alpnSelect(ssl: ptr SSL, outp: ptr ptr uint8, outLen: ptr uint8,
          equalMem(addr offered[c + 1], addr rws.alpnWire[s + 1], slen):
         # The result has to point into the client's list, which outlives
         # this call.
-        outp[] = addr offered[c + 1]
+        outp[] = cast[ptr ConstByte](addr offered[c + 1])
         outLen[] = uint8(clen)
         return cint(SSL_TLSEXT_ERR_OK)
       c += 1 + clen
@@ -481,13 +500,15 @@ proc alpnSelect(ssl: ptr SSL, outp: ptr ptr uint8, outLen: ptr uint8,
   else:
     cint(SSL_TLSEXT_ERR_NOACK) # Go on without ALPN
 
-proc verifyIgnoreTrust(ok: cint, ctx: ptr X509_STORE_CTX): cint {.cdecl.} =
+proc verifyIgnoreTrust(ok: cint, storeCtx: ptr CStoreCtx): cint {.cdecl.} =
   ## Verification callback for `NoVerifyHost`. It forgives one thing only:
   ## that the chain does not lead to a trusted root. Validity dates, the
   ## server name and every other check still fail the handshake.
   if ok == 1:
     return 1
-  let err = X509_STORE_CTX_get_error(ctx)
+  let
+    ctx = cast[ptr X509_STORE_CTX](storeCtx)
+    err = X509_STORE_CTX_get_error(ctx)
   if err == cint(X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT) or
      err == cint(X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY) or
      err == cint(X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT) or
@@ -515,7 +536,9 @@ proc newContext(cached: bool): ptr SSL_CTX =
   else:
     discard SSL_CTX_set_session_cache_mode(ctx, cint(SSL_SESS_CACHE_OFF))
     discard SSL_CTX_set_options(ctx, uint32(SSL_OP_NO_TICKET))
-  SSL_CTX_set_alpn_select_cb(ctx, alpnSelect, nil)
+  # Through `pointer`, because Nim 2.0 drops a cast between two proc types
+  let callback = cast[pointer](alpnSelect)
+  SSL_CTX_set_alpn_select_cb(ctx, cast[AlpnSelectCb](callback), nil)
   ctx
 
 proc alpnWireFormat(protocols: openArray[string]): seq[byte] {.
@@ -1046,7 +1069,10 @@ proc newTLSClientAsyncStream*(
 
   if TLSFlags.NoVerifyHost in flags:
     # Only the trust decision is skipped, so no roots are needed
-    SSL_set_verify(res.handle.ssl, cint(SSL_VERIFY_PEER), verifyIgnoreTrust)
+    # Through `pointer`, because Nim 2.0 drops a cast between two proc types
+    let callback = cast[pointer](verifyIgnoreTrust)
+    SSL_set_verify(res.handle.ssl, cint(SSL_VERIFY_PEER),
+                   cast[X509_STORE_CTX_verify_cb](callback))
   else:
     res.trustAnchors =
       if isNil(trustAnchors): getDefaultRoots() else: trustAnchors
