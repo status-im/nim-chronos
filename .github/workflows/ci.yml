@@ -14,16 +14,13 @@ jobs:
     uses: status-im/nimbus-common-workflow/.github/workflows/common.yml@main
     with:
       test-command: |
+        if [ "$MATRIX_OS" = "windows" ] && ! nim --version | head -n 1 | grep -q "Version 1\."; then
+          # BoringSSL's assembly needs NASM, which the runner does not have
+          export NIMFLAGS="${NIMFLAGS:-} -d:BORINGSSL_USE_ASM=false"
+        fi
         nimble install -y libbacktrace
         nimble test
+        nimble test_bearssl
         nimble test_libbacktrace
         nimble examples
         nimble api_docs
-        # The BoringSSL TLS backend needs Nim 2.0 or newer
-        if ! nim --version | head -n 1 | grep -q "Version 1\."; then
-          if [ "$MATRIX_OS" = "windows" ]; then
-            # BoringSSL's assembly needs NASM, which the runner does not have
-            export NIMFLAGS="${NIMFLAGS:-} -d:BORINGSSL_USE_ASM=false"
-          fi
-          nimble -y --features:boringssl test_boringssl
-        fi

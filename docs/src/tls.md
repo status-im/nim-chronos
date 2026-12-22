@@ -1,31 +1,22 @@
 # Choosing the TLS backend
 
-TLS streams, the HTTPS client and the HTTPS server can run on one of two TLS
-libraries. The choice is made when the application is built.
+TLS streams, the HTTPS client and the HTTPS server use BoringSSL by default
+on Nim 2.0 and newer. BearSSL can still be selected with
+`-d:chronosBoringSSL=false`, and is what Nim 1.6 builds use. The choice is
+made when the application is built.
 
-| | BearSSL | BoringSSL |
+| | BoringSSL | BearSSL |
 |---|---|---|
-| Selected | by default | with the `boringssl` feature |
-| TLS versions | 1.0 to 1.2 | 1.0 to 1.3 |
-| Needs | Nim 1.6, a C compiler | Nim 2.0, a C and C++ compiler |
+| Selected | by default on Nim 2.0+ | with `-d:chronosBoringSSL=false` (default on Nim 1.6) |
+| TLS versions | 1.0 to 1.3 | 1.0 to 1.2 |
+| Needs | Nim 2.0, a C and C++ compiler | Nim 1.6, a C compiler |
 
 Both are used through `chronos/streams/tlsstream`. Code that uses what the
 two share builds with either. BearSSL will be removed in a later release.
 
-Reading `chronos.nimble` needs nimble 0.18 or newer with either backend,
-because it declares the `boringssl` feature. Nim 2.2.4 and later ship one;
-older Nim releases need a newer nimble, or a build that does not go through
-nimble.
+## Building with BoringSSL
 
-## Using BoringSSL
-
-1. Require chronos with the feature in your `.nimble` file:
-
-   ```nim
-   requires "chronos[boringssl]"
-   ```
-
-2. Link with a C++ linker. In your `config.nims`:
+1. Link with a C++ linker. In your `config.nims`:
 
    ```nim
    when not defined(windows):
@@ -35,11 +26,11 @@ nimble.
        switch("gcc.linkerexe", "g++")
    ```
 
-3. On Windows, install [NASM](https://www.nasm.us), or build with
+2. On Windows, install [NASM](https://www.nasm.us), or build with
    `-d:BORINGSSL_USE_ASM=false`.
 
-A build that does not go through nimble adds the `boringssl` package itself
-and passes `-d:features.chronos.boringssl`.
+A build that does not go through nimble adds the `boringssl` package to its
+paths.
 
 ## What only BoringSSL has
 
