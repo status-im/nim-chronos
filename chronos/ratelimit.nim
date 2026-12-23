@@ -80,7 +80,10 @@ proc refill(bucket: TokenBucket, tokens: int) =
       bucket.pendingRequests.delete(0)
 
   # Whatever budget remains gets capped by the capacity and kept for bursts
-  bucket.budget = min(bucket.capacity, bucket.budget + tokens)
+  bucket.budget += min(bucket.capacity - bucket.budget, tokens)
+
+func toTokens(v: float): int =
+  if v < int.high.float: int(v) else: int.high
 
 proc mint(bucket: TokenBucket, currentTime: Moment): int =
   # Mint new tokens based on the passing of time, as determined by the last mint
@@ -101,26 +104,26 @@ proc mint(bucket: TokenBucket, currentTime: Moment): int =
     of ReplenishMode.Continuous:
       let
         # How many tokens were minted in this time?.
-        tokens = int(bucket.capacity.float * periods)
+        tokens = floor(bucket.capacity.float * periods)
         # How much time is needed to mint that many tokens, after taking into
         # account the rounding?
         tokenTime =
-          tokens.float / bucket.capacity.float * bucket.fillDuration.nanoseconds().float
+          tokens / bucket.capacity.float * bucket.fillDuration.nanoseconds().float
 
       # Update the last update time based on the actual number of tokens that
       # were minted so that rounding error does not accumulate across mints
       bucket.lastUpdate = bucket.lastUpdate + nanoseconds(int64(tokenTime))
-      tokens
+      toTokens(tokens)
     of ReplenishMode.Discrete:
       # How many full periods passed?
-      let periods = int(periods)
+      let periods = int64(periods)
 
       # Update the time based on the number full fill durations so that the
       # update always happens at a regular offset from the start time. This means
       # that if no update happens during a period, the tokens from that period
       # are lost.
       bucket.lastUpdate += periods * bucket.fillDuration
-      bucket.capacity * periods
+      toTokens(bucket.capacity.float * periods.float)
 
 proc update(bucket: TokenBucket, currentTime: Moment) =
   let newTokens = bucket.mint(currentTime)

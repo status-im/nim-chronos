@@ -135,6 +135,16 @@ suite "Token Bucket":
 
     check bucket.tryConsume(1, fakeNow) == true
 
+  test "Replenish after long idle time":
+    let start = Moment.now()
+    for bucket in [
+      TokenBucket.new(1000000, 5.seconds, start, ReplenishMode.Continuous),
+      TokenBucket.new(1000000, 5.seconds, start, ReplenishMode.Discrete),
+    ]:
+      check:
+        bucket.tryConsume(1, start)
+        bucket.getAvailableCapacity(start + 3.hours) == 1000000
+
   test "Short replenish":
     let start = Moment.now()
     var bucket = TokenBucket.new(15000, 1.milliseconds, startTime = start)
