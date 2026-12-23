@@ -10,7 +10,7 @@ skipDirs      = @["tests"]
 
 requires "nim >= 2.0.8",
          "bearssl >= 0.2.14",
-         "boringssl >= 0.0.17",
+         "https://github.com/jmgomez/nim-boringssl#chronos-tls-fixes",
          "httputils >= 0.5.1",
          "results >= 0.5.0",
          "stew >= 0.5.0",
