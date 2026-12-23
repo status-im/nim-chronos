@@ -1492,6 +1492,28 @@ suite "Stream Transport test suite":
       except AsyncTimeoutError:
         check false
 
+    asyncTest prefixes[i] & "accept() after cancelled accept() test":
+      let server = createStreamServer(address, flags = {ReuseAddr})
+      try:
+        await server.accept().cancelAndWait()
+        let
+          acceptFut = server.accept()
+          transp = await connect(server.local).wait(5.seconds)
+          peer = await acceptFut.wait(5.seconds)
+        await allFutures(peer.closeWait(), transp.closeWait())
+
+        if addresses[i].family == AddressFamily.Unix:
+          let
+            acceptFut = server.accept()
+            connectFut = connect(server.local)
+          await acceptFut.cancelAndWait()
+          let
+            peer = await server.accept().wait(5.seconds)
+            transp = await connectFut
+          await allFutures(peer.closeWait(), transp.closeWait())
+      finally:
+        await server.closeWait()
+
     asyncTest prefixes[i] & "write() queue notification on close() test":
       var server = createStreamServer(address, flags = {ReuseAddr, NoPipeFlash})
       var res = 0
