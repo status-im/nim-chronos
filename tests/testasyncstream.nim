@@ -6,7 +6,7 @@
 #  Apache License, version 2.0, (LICENSE-APACHEv2)
 #              MIT license (LICENSE-MIT)
 import unittest2
-import bearssl/[ssl, x509]
+import bearssl/[blockx, ssl, x509]
 import stew/byteutils
 import ../chronos/unittest2/asynctests
 import ../chronos/streams/[tlsstream, chunkstream, boundstream]
@@ -1354,6 +1354,57 @@ suite "AsyncStream/TLSStream":
     await server.join()
     check:
       string.fromBytes(res) == testMessage
+
+  asyncTest "Renegotiation request with trailing data":
+    var customOutChapolVtable {.global.}: SslrecOutChapolClass
+
+    func initRecords(ctx: ConstPtrPtrSslrecOutChapolClass, ichacha: Chacha20Run,
+                     ipoly: Poly1305Run, key, iv: ConstPointer) {.cdecl.} =
+      {.cast(noSideEffect).}:
+        sslrecOutChapolVtable.init(ctx, ichacha, ipoly, key, iv)
+        cast[ptr ptr SslrecOutChapolClass](ctx)[] = addr customOutChapolVtable
+
+    func encryptRecord(ctx: ConstPtrPtrSslrecOutClass, recordType: cint,
+                       version: cuint, plaintext: pointer,
+                       len: var csize_t): ptr byte {.cdecl.} =
+      # Send each record as a handshake record
+      {.cast(noSideEffect).}:
+        sslrecOutChapolVtable.inner.encrypt(ctx, 22, version, plaintext, len)
+
+    customOutChapolVtable = sslrecOutChapolVtable
+    customOutChapolVtable.init = initRecords
+    customOutChapolVtable.inner.encrypt = encryptRecord
+
+    let key = TLSPrivateKey.init(SelfSignedRsaKey)
+    let cert = TLSCertificate.init(SelfSignedRsaCert)
+    let server = createStreamServer(initTAddress("127.0.0.1:0"), {ReuseAddr})
+    let conn = await connect(server.localAddress())
+    let creader = newAsyncStreamReader(conn)
+    let cwriter = newAsyncStreamWriter(conn)
+    let flags = {NoVerifyHost, NoVerifyServerName}
+    let cstream = newTLSClientAsyncStream(creader, cwriter, "", flags = flags)
+    sslEngineSetChapol(cstream.ccontext.eng,
+      addr sslrecInChapolVtable, addr customOutChapolVtable)
+    let transp = await server.accept()
+    let reader = newAsyncStreamReader(transp)
+    let writer = newAsyncStreamWriter(transp)
+    let sstream = newTLSServerAsyncStream(reader, writer, key, cert,
+      flags = {TLSFlags.NoRenegotiation})
+    await allFutures(handshake(cstream), handshake(sstream))
+    await cstream.writer.write(@[#[ClientHello]# 1'u8, 0, 0, 0, #[Trailing]# 0])
+    expect TLSStreamProtocolError:
+      discard await sstream.reader.read(1)
+    await cstream.reader.closeWait()
+    await cstream.writer.closeWait()
+    await creader.closeWait()
+    await cwriter.closeWait()
+    await conn.closeWait()
+    await sstream.writer.closeWait()
+    await sstream.reader.closeWait()
+    await reader.closeWait()
+    await writer.closeWait()
+    await transp.closeWait()
+    await server.closeWait()
 
   asyncTest "ALPN negotiation":
     var key = TLSPrivateKey.init(SelfSignedRsaKey)

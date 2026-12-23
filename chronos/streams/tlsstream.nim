@@ -301,6 +301,9 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
       var buf = sslEngineSendrecBuf(engine[], rws.wlength)
       rws.writeFut = rws.wsource.write(buf, int(rws.wlength))
 
+    if rws.readFut.isNil and rws.writeFut.isNil:
+      rws.setErrorAndRaise(newTLSStreamProtocolError(cint(ERR_UNEXPECTED)))
+
     let readWriteDone =
       if not(rws.readFut.isNil):
         if not(rws.writeFut.isNil):
@@ -308,7 +311,6 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
         else:
           race(FutureBase(rws.readFut)) # await without reading the underlying future outcome
       else:
-        doAssert not(rws.writeFut.isNil), "We must have created at least one future above"
         race(FutureBase(rws.writeFut)) # await without reading the underlying future outcome
     try:
       discard await readWriteDone
