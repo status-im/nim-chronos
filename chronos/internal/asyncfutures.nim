@@ -197,12 +197,12 @@ proc finish(fut: FutureBase, state: FutureState, loc: ptr SrcLoc) =
   when chronosFutureTracking:
     scheduleDestructor(fut)
 
-proc complete[T: not void](future: Future[T], val: chronosSink T, loc: ptr SrcLoc) =
+proc complete[T: not void](future: Future[T], val: sink T, loc: ptr SrcLoc) =
   if not(future.cancelled()):
-    future.internalValue = chronosMoveSink(val)
+    future.internalValue = move(val)
     future.finish(FutureState.Completed, loc)
 
-template complete*[T: not void](future: Future[T], val: chronosSink T) =
+template complete*[T: not void](future: Future[T], val: sink T) =
   ## Completes ``future`` with value ``val``.
   complete(future, val, getSrcLocation())
 

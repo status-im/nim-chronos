@@ -48,27 +48,27 @@ template withLowerKey(key: string, lkey, body: untyped): untyped =
     template lkey: string = key
     body
 
-proc replaceWithOne(v: var seq[string], value: chronosSink string) =
+proc replaceWithOne(v: var seq[string], value: sink string) =
   ## Replace every value with the single value ``value``, reusing the seq's
   ## existing storage instead of allocating a fresh `@[value]`.
   v.setLen(1)
-  v[0] = chronosMoveSink(value)
+  v[0] = move(value)
 
-proc add*(ht: var HttpTables, key: string, value: chronosSink string) =
+proc add*(ht: var HttpTables, key: string, value: sink string) =
   ## Add string ``value`` to header with key ``key``.
   var default: seq[string]
   withLowerKey(key, lkey):
-    ht.table.mgetOrPut(lkey, default).add(chronosMoveSink(value))
+    ht.table.mgetOrPut(lkey, default).add(move(value))
 
 proc add*(ht: var HttpTables, key: string, value: SomeInteger) =
   ## Add integer ``value`` to header with key ``key``.
   ht.add(key, $value)
 
-proc set*(ht: var HttpTables, key: string, value: chronosSink string) =
+proc set*(ht: var HttpTables, key: string, value: sink string) =
   ## Set/replace value of header with key ``key`` to value ``value``.
   var default: seq[string]
   withLowerKey(key, lkey):
-    ht.table.mgetOrPut(lkey, default).replaceWithOne(chronosMoveSink(value))
+    ht.table.mgetOrPut(lkey, default).replaceWithOne(move(value))
 
 proc hasKeyOrPut*(ht: var HttpTables, key: string, value: string): bool =
   ## Returns true if ``key`` is in the table ``ht``,
