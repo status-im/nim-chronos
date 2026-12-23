@@ -1501,6 +1501,16 @@ suite "Stream Transport test suite":
           transp = await connect(server.local).wait(5.seconds)
           peer = await acceptFut.wait(5.seconds)
         await allFutures(peer.closeWait(), transp.closeWait())
+
+        if addresses[i].family == AddressFamily.Unix:
+          let
+            acceptFut = server.accept()
+            connectFut = connect(server.local)
+          await acceptFut.cancelAndWait()
+          let
+            peer = await server.accept().wait(5.seconds)
+            transp = await connectFut
+          await allFutures(peer.closeWait(), transp.closeWait())
       finally:
         await server.closeWait()
 
