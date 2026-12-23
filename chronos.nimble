@@ -8,7 +8,7 @@ description   = "Networking framework with async/await support"
 license       = "MIT or Apache License 2.0"
 skipDirs      = @["tests"]
 
-requires "nim >= 1.6.16",
+requires "nim >= 2.2.16",
          "bearssl >= 0.2.14",
          "httputils >= 0.5.1",
          "results >= 0.5.0",
@@ -62,10 +62,6 @@ proc tryExec(cmd: string) =
     echo e.msg
 
 task examples, "Build examples":
-  if (NimMajor, NimMinor) < (2, 0): # examples won't build with older Nim, and it's OK
-    echo "Skip task: This task should only run with Nim 2.0+."
-    return
-
   # Build book examples
   for file in listFiles("examples"):
     if file.endsWith(".nim"):
@@ -92,8 +88,7 @@ task test, "Run all tests":
   for args in testArguments:
     # First run tests with `refc` memory manager.
     run args & " --mm:refc", "tests/testall"
-    if (NimMajor, NimMinor) >= (2, 2): # ORC on 2.0 is too broken to investigate
-      run args & " --mm:orc", "tests/testall"
+    run args & " --mm:orc", "tests/testall"
 
   # Make sure benchmarks compile
   for f in walkDirRec("benchmarks"):
@@ -106,9 +101,8 @@ task test, "Run all tests":
 
 task test_v3_compat, "Run all tests in v3 compatibility mode":
   for args in testArguments:
-    if (NimMajor, NimMinor) >= (2, 2):
-      # First run tests with `refc` memory manager.
-      run args & " --mm:refc -d:chronosHandleException", "tests/testall"
+    # First run tests with `refc` memory manager.
+    run args & " --mm:refc -d:chronosHandleException", "tests/testall"
 
     run args & " -d:chronosHandleException", "tests/testall"
 
@@ -121,8 +115,7 @@ task test_libbacktrace, "test with libbacktrace":
     for args in allArgs:
       # First run tests with `refc` memory manager.
       run args & " --mm:refc", "tests/testall"
-      if (NimMajor, NimMinor) >= (2, 2):
-        run args & " --mm:orc", "tests/testall"
+      run args & " --mm:orc", "tests/testall"
 
 task api_docs, "Generate API documentation":
   exec nimc & " doc " &

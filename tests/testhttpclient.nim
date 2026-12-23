@@ -1557,14 +1557,13 @@ suite "HTTP client testing suite":
     await req.get().closeWait()
     await session.closeWait()
 
-  when chronosUseSink:
-    asyncTest "HttpClientRequestRef.new from URL string with sink body":
-      var session = HttpSessionRef.new()
-      var body = newSeq[byte]()
-      var req = HttpClientRequestRef.new(session, "https://ddg.gg", body = move(body))
-      check req.isOk()
-      await req.get().closeWait()
-      await session.closeWait()
+  asyncTest "HttpClientRequestRef.new from URL string with sink body":
+    var session = HttpSessionRef.new()
+    var body = newSeq[byte]()
+    var req = HttpClientRequestRef.new(session, "https://ddg.gg", body = move(body))
+    check req.isOk()
+    await req.get().closeWait()
+    await session.closeWait()
 
   test "HTTP getHttpAddress() test":
     block:

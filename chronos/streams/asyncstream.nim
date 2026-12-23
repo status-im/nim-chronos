@@ -1509,10 +1509,7 @@ proc initSimpleVtbl*(
 
       let newTotal = total + b
       if newTotal == res.len and newTotal < n:
-        # TODO https://github.com/nim-lang/Nim/issues/25718
-        var tmp = newSeqUninit[byte](min(res.len() + res.len(), n))
-        copyMem(baseAddr tmp, baseAddr res, res.len)
-        res = move(tmp)
+        res.setLenUninit(min(res.len() + res.len(), n))
 
       total = newTotal
 

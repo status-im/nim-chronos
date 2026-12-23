@@ -32,7 +32,7 @@ jobs:
 
       - uses: jiro4989/setup-nim-action@v1
         with:
-          nim-version: "1.6.20"
+          nim-version: "2.2.x"
 
       - name: Generate doc
         run: |
