@@ -479,10 +479,11 @@ elif defined(windows):
     when declared(atomicAddFetch):
       atomicAddFetch(memLoc.addr, x, ATOMIC_SEQ_CST)
     elif defined(vcc) or defined(clang_cl):
+      # `_InterlockedExchangeAdd` returns the previous value
       addAndFetch(memLoc.addr, x) + x
     else:
-      # atomicInc() is atomic only with thread support and GCC or MSVC atomics
-      atomicInc(memLoc, x)
+      # The plain fallback of `addAndFetch` already returns the new value
+      addAndFetch(memLoc.addr, x)
 
   proc waitableCallback(param: pointer, timerOrWaitFired: BYTE) {.
        stdcallbackFunc.} =
