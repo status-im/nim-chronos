@@ -17,23 +17,27 @@ suite "Signal handling test suite":
   proc testSignal(signal, value: int): Future[bool] {.async.} =
     var
       signalCounter = 0
-      sigFd: SignalHandle
       handlerFut = newFuture[void]("signal.handler")
 
-    proc signalHandler(udata: pointer) {.gcsafe.} =
-      signalCounter = cast[int](udata)
-      let res = removeSignal2(sigFd)
-      if res.isErr():
-        handlerFut.fail(newException(ValueError, osErrorMsg(res.error())))
-      else:
-        handlerFut.complete()
+    closureScope:
+      var sigFd: SignalHandle
 
-    sigFd =
-      block:
-        let res = addSignal2(signal, signalHandler, cast[pointer](value))
+      proc signalHandler(udata: pointer) {.gcsafe.} =
+        signalCounter = cast[int](udata)
+        let res = removeSignal2(sigFd)
         if res.isErr():
-          raiseAssert osErrorMsg(res.error())
-        res.get()
+          handlerFut.fail(newException(ValueError, osErrorMsg(res.error())))
+        else:
+          handlerFut.complete()
+
+      sigFd =
+        block:
+          let res = addSignal2(signal, signalHandler, cast[pointer](value))
+          if res.isErr():
+            raiseAssert osErrorMsg(res.error())
+          res.get()
+
+    GC_fullCollect()
 
     when defined(windows):
       discard raiseSignal(cint(signal))
@@ -72,6 +76,11 @@ suite "Signal handling test suite":
 
   asyncTest "waitSignal(SIGTERM) test":
     check await testWait(SIGTERM)
+
+  asyncTest "waitSignal() cancellation test":
+    let fut = waitSignal(SIGINT)
+    await fut.cancelAndWait()
+    check fut.cancelled()
 
   asyncTest "waitSignal() signal handler restore test":
     when defined(windows):
