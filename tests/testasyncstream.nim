@@ -1392,8 +1392,11 @@ suite "AsyncStream/TLSStream":
       flags = {TLSFlags.NoRenegotiation})
     await allFutures(handshake(cstream), handshake(sstream))
     await cstream.writer.write(@[#[ClientHello]# 1'u8, 0, 0, 0, #[Trailing]# 0])
-    expect TLSStreamProtocolError:
+    try:
       discard await sstream.reader.read(1)
+      raiseAssert "should raise"
+    except TLSStreamProtocolError as exc:
+      check exc.errCode == ERR_UNEXPECTED
     await cstream.reader.closeWait()
     await cstream.writer.closeWait()
     await creader.closeWait()
