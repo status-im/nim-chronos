@@ -1395,11 +1395,8 @@ suite "Stream Transport test suite":
                               sizeof(linger)).isOk()
             await transp.closeWait()
             await sleepAsync(50.milliseconds)
-            try:
-              let peer = await server.accept().wait(5.seconds)
-              await peer.closeWait()
-            except TransportAbortedError:
-              discard
+            expect TransportAbortedError:
+              discard await server.accept().wait(5.seconds)
         for i in 0 ..< TestsCount:
           var transp = await connect(server.local)
           await transp.closeWait()
