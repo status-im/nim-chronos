@@ -1044,10 +1044,14 @@ suite "HTTP server testing suite":
       res.join(",")
 
     for vector in Vectors:
-      var table = HttpTable.init()
+      var table1, table2 = HttpTable.init()
       for key, value in queryParams(vector[0], vector[1]):
-        table.add(key, value)
-      check toString(table) == vector[2]
+        table1.add(key, value)
+      for key, values in queryParamLists(vector[0], vector[1]):
+        table2.add(key, values)
+      check:
+        toString(table1) == vector[2]
+        toString(table2) == vector[2]
 
   test "preferredContentType() test":
     const
