@@ -24,7 +24,7 @@
 
 import std/algorithm
 import stew/ptrops
-import boringssl
+import boringssl, boringssl_certs/cacert
 import ../../[asyncloop, asyncsync, config]
 import ../asyncstream, ../../transports/stream
 import ./common as tlscommon
@@ -34,9 +34,6 @@ export asyncloop, asyncsync, asyncstream, tlscommon
 const
   TLSStreamTrackerName* = "tls.stream"
   TLSSessionCacheBufferSize* = chronosTLSSessionCacheBufferSize
-  MozillaRootsPem = staticRead("cacert.pem")
-    ## Mozilla's public roots, compiled in from curl's ``cacert.pem``
-    ## (Mozilla Public License 2.0).
   MaxPlaintext = 16384
     ## Application bytes given to BoringSSL per call: one TLS record. It
     ## bounds what waits in memory for the transport.
