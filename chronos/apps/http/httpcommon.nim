@@ -225,19 +225,29 @@ func init*(t: typedesc[HttpMessage], code: HttpCode,
 func init*(t: typedesc[HttpMessage], code: HttpCode): HttpMessage =
   HttpMessage(code: code)
 
-iterator queryParams*(query: string,
-                      flags: set[QueryParamsFlag] = {}): KeyValueTuple =
-  ## Iterate over url-encoded query string.
+iterator queryParamLists*(
+           query: string,
+           flags: set[QueryParamsFlag] = {}
+         ): tuple[key: string, values: seq[string]] =
+  ## Iterate over url-encoded query string, one list of values per parameter.
   for pair in query.split('&'):
     let items = pair.split('=', maxsplit = 1)
     let k = items[0]
     if len(k) > 0:
       let v = if len(items) > 1: items[1] else: ""
       if CommaSeparatedArray in flags:
-        for av in decodeUrl(v).split(','):
-          yield (decodeUrl(k), av)
+        yield (decodeUrl(k), decodeUrl(v).split(','))
       else:
-        yield (decodeUrl(k), decodeUrl(v))
+        yield (decodeUrl(k), @[decodeUrl(v)])
+
+iterator queryParams*(
+           query: string,
+           flags: set[QueryParamsFlag] = {}
+         ): KeyValueTuple =
+  ## Iterate over url-encoded query string.
+  for key, values in queryParamLists(query, flags):
+    for value in values:
+      yield (key, value)
 
 func getTransferEncodings*(
        ch: openArray[string]

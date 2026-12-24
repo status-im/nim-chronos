@@ -473,8 +473,8 @@ proc updateRequest*(request: HttpRequestRef, scheme: string, meth: HttpMethod,
         else:
           {}
       var table = HttpTable.init()
-      for key, value in queryParams(request.uri.query, queryFlags):
-        table.add(key, value)
+      for key, values in queryParamLists(request.uri.query, queryFlags):
+        table.add(key, values)
       table
 
   # Store request headers
@@ -1303,8 +1303,8 @@ proc post*(req: HttpRequestRef): Future[HttpTable] {.
     var strbody = newString(len(body))
     if len(body) > 0:
       copyMem(addr strbody[0], addr body[0], len(body))
-    for key, value in queryParams(strbody, queryFlags):
-      table.add(key, value)
+    for key, values in queryParamLists(strbody, queryFlags):
+      table.add(key, values)
     req.postTable = Opt.some(table)
     return table
   elif MultipartForm in req.requestFlags:
