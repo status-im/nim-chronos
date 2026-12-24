@@ -62,9 +62,10 @@ proc add*(ht: var HttpTables, key: string, value: chronosSink string) =
 
 proc add*(ht: var HttpTables, key: string, values: chronosSink seq[string]) =
   ## Add all strings in ``values`` to header with key ``key``.
-  var default: seq[string]
-  withLowerKey(key, lkey):
-    ht.table.mgetOrPut(lkey, default).add(chronosMoveSink(values))
+  if len(values) > 0:
+    var default: seq[string]
+    withLowerKey(key, lkey):
+      ht.table.mgetOrPut(lkey, default).add(chronosMoveSink(values))
 
 proc add*(ht: var HttpTables, key: string, value: SomeInteger) =
   ## Add integer ``value`` to header with key ``key``.

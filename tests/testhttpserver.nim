@@ -793,6 +793,7 @@ suite "HTTP server testing suite":
     table1.add("Header1", "value1")
     table1.add("Header2", "value2")
     table1.add("HEADER2", "VALUE3")
+    table1.add("Header3", @[])
     check:
       table1.getList("HeAdEr2") == @["value2", "VALUE3"]
       table1.getString("HeAdEr2") == "value2,VALUE3"
