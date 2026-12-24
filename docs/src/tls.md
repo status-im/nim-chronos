@@ -76,6 +76,5 @@ for both looks at the exception type only.
   without `close_notify` is a normal end of stream. As before, use TLS
   streams for protocols that know where their messages end, like HTTP.
 - The default roots are Mozilla's. The BoringSSL backend compiles them in
-  from `chronos/streams/tls/cacert.pem`, the list as curl publishes it;
-  that file is under the Mozilla Public License 2.0, not under the licence
-  of chronos.
+  from the `boringssl` package, the list as curl publishes it; that file is
+  under the Mozilla Public License 2.0, not under the licence of chronos.
