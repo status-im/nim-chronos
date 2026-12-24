@@ -101,6 +101,14 @@ const
   chronosTLSSessionCacheBufferSize* {.intdefine.} = 4096
     ## Default size of chronos TLS Session cache's internal buffer.
 
+  chronosBoringSSL* {.booldefine.}: bool = (NimMajor, NimMinor) >= (2, 0)
+    ## Use the BoringSSL TLS backend instead of BearSSL.
+    ##
+    ## Enabled by default on Nim 2.0 and newer, and disabled by default on
+    ## older Nim versions, which cannot build ``nim-boringssl``. Pass
+    ## ``-d:chronosBoringSSL=false`` to select BearSSL. BearSSL will be
+    ## removed in a later release.
+
   chronosUseSink* {.booldefine.} = (NimMajor, NimMinor, NimPatch) >= (2, 0, 6)
     ## Whether or not to use `sink` - using a recent Nim version helps:
     ## * https://github.com/nim-lang/Nim/issues/23354
@@ -146,6 +154,7 @@ when defined(debug) or defined(chronosConfig):
       chronosStreamDefaultBufferSize)
     printOption("chronosTLSSessionCacheBufferSize",
       chronosTLSSessionCacheBufferSize)
+    printOption("chronosBoringSSL", chronosBoringSSL)
 
 when chronosUseSink:
   template chronosSink*(T: type): type = sink T

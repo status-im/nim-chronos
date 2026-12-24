@@ -8,8 +8,9 @@ description   = "Networking framework with async/await support"
 license       = "MIT or Apache License 2.0"
 skipDirs      = @["tests"]
 
-requires "nim >= 1.6.16",
+requires "nim >= 2.0.8",
          "bearssl >= 0.2.14",
+         "https://github.com/jmgomez/nim-boringssl#chronos-tls-fixes",
          "httputils >= 0.5.1",
          "results >= 0.5.0",
          "stew >= 0.5.0",
@@ -37,11 +38,20 @@ let testArguments =
       "-d:release -d:chronosPreviewV5",
     ]
 
+# BoringSSL is C++ and needs a C++ linker. A cross build names its own
+# linker in NIMFLAGS.
+let linker =
+  if (NimMajor, NimMinor) < (2, 0) or defined(windows) or "linkerexe" in flags:
+    ""
+  else:
+    " --clang.linkerexe:clang++ --gcc.linkerexe:g++"
+
 let cfg =
   " --styleCheck:usages --styleCheck:error" &
   (if verbose: "" else: " --verbosity:0 --hints:off") &
   " --skipParentCfg --skipUserCfg --outdir:build " &
-  quoteShell("--nimcache:build/nimcache/$projectName")
+  quoteShell("--nimcache:build/nimcache/$projectName") &
+  linker
 
 proc build(args, path: string) =
   exec nimc & " " & lang & " " & cfg & " " & flags & " " & args & " " & path
@@ -104,6 +114,25 @@ task test, "Run all tests":
     # Mobile CI uses this to confirm that the full task reached its end.
     writeFile(testSuccessMarker, "")
 
+task test_bearssl, "Run all tests with the BearSSL TLS backend":
+  if (NimMajor, NimMinor) < (2, 0):
+    echo "Nim older than 2.0 already uses BearSSL in `test`: nothing to do"
+  else:
+    let backend =
+      " -d:chronosBoringSSL=false " &
+      quoteShell("--nimcache:build/nimcache/bearssl/$projectName")
+    for args in [
+      "-d:debug -d:chronosDebug -d:useSysAssert -d:useGcAssert",
+      "-d:release",
+    ]:
+      run args & backend & " --mm:refc", "tests/testall"
+      if (NimMajor, NimMinor) >= (2, 2): # ORC on 2.0 is too broken to investigate
+        run args & backend & " --mm:orc", "tests/testall"
+
+    if testSuccessMarker.len > 0:
+      # Mobile CI uses this to confirm that the full task reached its end.
+      writeFile(testSuccessMarker, "")
+
 task test_v3_compat, "Run all tests in v3 compatibility mode":
   for args in testArguments:
     if (NimMajor, NimMinor) >= (2, 2):
@@ -125,14 +154,14 @@ task test_libbacktrace, "test with libbacktrace":
         run args & " --mm:orc", "tests/testall"
 
 task api_docs, "Generate API documentation":
-  exec nimc & " doc " &
+  exec nimc & " doc " & flags & " " &
     "--git.url:https://github.com/status-im/nim-chronos --git.commit:master --outdir:docs/book/api --project chronos/asyncproc.nim"
-  exec nimc & " doc " &
+  exec nimc & " doc " & flags & " " &
     "--git.url:https://github.com/status-im/nim-chronos --git.commit:master --outdir:docs/book/api --project chronos"
   # Build the docs for modules that aren't part of the main module.
   for item in walkDir("chronos/apps/http"):
     if item.kind == pcFile and item.path.splitFile().ext == ".nim":
-      exec nimc & " doc " &
+      exec nimc & " doc " & flags & " " &
         "--git.url:https://github.com/status-im/nim-chronos --git.commit:master --outdir:docs/book/api/chronos/apps/http " &
         item.path
 
