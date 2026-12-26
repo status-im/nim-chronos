@@ -112,9 +112,11 @@ proc registeredThread(retval: RegisteredResultPtr) {.thread, nimcall.} =
     retval[].defectRaised = true
 
 proc signalThread(retval: SignalResultPtr) {.thread, nimcall.} =
-  let fut = retval[].signal.wait()
-  discard waitFor fut.withTimeout(500.milliseconds)
-  retval[].received = fut.completed()
+  try:
+    waitFor retval[].signal.wait().wait(1.seconds)
+    retval[].received = true
+  except AsyncTimeoutError:
+    retval[].received = false
 
   # The signal belongs to the main thread, so this thread leaves it open
   # and only closes its own dispatcher before it ends.
