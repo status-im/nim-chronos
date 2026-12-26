@@ -50,7 +50,7 @@ when defined(windows):
       if queryFrequency == 10_000_000:
         res * 100
       elif queryFrequency == 24_000_000:
-        res * 125 div 3
+        res * 41 + (res * 2 div 3)
       else:
         (res div queryFrequency) * 1_000_000_000 +
         (res mod queryFrequency) * 1_000_000_000 div queryFrequency
