@@ -242,10 +242,12 @@ proc selectInto2*[T](s: Selector[T], timeout: int,
       # combination of nim+clang (android toolchain)).
     eventsCount =
       if maxEventsCount > 0:
-        let res = handleEintr(poll(addr(s.pollfds[0]), Tnfds(maxEventsCount),
-                              cint(timeout)))
+        let res = poll(addr(s.pollfds[0]), Tnfds(maxEventsCount), cint(timeout))
         if res < 0:
-          return err(osLastError())
+          let errorCode = osLastError()
+          if errorCode == oserrno.EINTR:
+            return ok(0)
+          return err(errorCode)
         min(res, len(readyKeys))
       else:
         0

@@ -11,6 +11,9 @@ import ../chronos/unittest2/asynctests
 
 {.used.}
 
+when not defined(windows):
+  import posix
+
 static:
   doAssert Moment.high - Moment.low == Duration.high
   doAssert Moment.low.epochSeconds == 0
@@ -57,6 +60,24 @@ suite "Asynchronous timers & steps test suite":
   test $timersCount & " timers with 1000ms timeout":
     let res = waitFor(timersTest(1000.milliseconds))
     check (res >= 1000.milliseconds) and (res <= 5000.milliseconds)
+
+  test $timersCount & " timers with 1500ms timeout and signals":
+    when defined(windows):
+      skip()
+    else:
+      var signalsLeft {.global.} = 5
+
+      proc handler(signal: cint) {.noconv.} =
+        dec(signalsLeft)
+        if signalsLeft > 0:
+          discard alarm(1)
+
+      signal(SIGALRM, handler)
+      discard alarm(1)
+      let res = waitFor(timersTest(1500.milliseconds))
+      discard alarm(0)
+      signal(SIGALRM, SIG_DFL)
+      check res in 1500.milliseconds .. 5000.milliseconds
 
   test "Timer stringification test":
     check:

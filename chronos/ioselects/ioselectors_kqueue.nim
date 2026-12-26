@@ -592,17 +592,13 @@ proc selectInto2*[T](s: Selector[T], timeout: int,
     maxEventsCount = cint(len(readyKeys))
     eventsCount =
       block:
-        var res = 0
-        while true:
-          res = kevent(s.kqFd, nil, cint(0), addr(s.queueEvents[0]),
-                       maxEventsCount, ptrTimeout)
-          if res < 0:
-            let errorCode = osLastError()
-            if errorCode == oserrno.EINTR:
-              continue
-            return err(errorCode)
-          else:
-            break
+        let res = kevent(s.kqFd, nil, cint(0), addr(s.queueEvents[0]),
+                         maxEventsCount, ptrTimeout)
+        if res < 0:
+          let errorCode = osLastError()
+          if errorCode == oserrno.EINTR:
+            return ok(0)
+          return err(errorCode)
         res
 
   var k = 0
