@@ -40,23 +40,23 @@ when defined(windows):
       ((uint64(t.dwHighDateTime) shl 32) or uint64(t.dwLowDateTime)) * 100
 
   else:
-    var queryFrequencyM: uint64
-    var queryFrequencyN: uint64
+    var queryFrequency: uint64
 
     proc fastEpochTimeNano(): uint64 {.inline.} =
       ## Procedure's resolution is nanosecond.
       var res: uint64
       queryPerformanceCounter(res)
-      res * queryFrequencyN
+      # https://github.com/microsoft/STL/blob/msvc-build-tools-14.52/stl/inc/__msvc_chrono.hpp#L689-L716
+      if queryFrequency == 10_000_000:
+        res * 100
+      elif queryFrequency == 24_000_000:
+        res * 125 div 3
+      else:
+        (res div queryFrequency) * 1_000_000_000 +
+        (res mod queryFrequency) * 1_000_000_000 div queryFrequency
 
     proc setupQueryFrequence() =
-      var freq: uint64
-      queryPerformanceFrequency(freq)
-      if freq < 1000:
-        queryFrequencyM = freq
-      else:
-        queryFrequencyM = freq div 1_000
-      queryFrequencyN = 1_000_000_000'u64 div freq
+      queryPerformanceFrequency(queryFrequency)
 
     setupQueryFrequence()
 
