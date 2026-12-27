@@ -901,7 +901,7 @@ proc init(
     readLoop:
       if len(rstream.buffer.backend) == 0:
         if rstream.atEof():
-          pred([])
+          (pred([]).consumed, true)
         else:
           # Case, when transport's buffer is not yet filled with data.
           (0, false)
