@@ -2858,7 +2858,7 @@ proc readMessage*(transp: StreamTransport,
   readLoop("stream.transport.readMessage"):
     if len(transp.buffer) == 0:
       if transp.atEof():
-        predicate([])
+        (predicate([]).consumed, true)
       else:
         # Case, when transport's buffer is not yet filled with data.
         (0, false)
