@@ -203,25 +203,29 @@ suite "Asynchronous process management test suite":
 
   asyncTest "Closing STDOUT and STDERR ends the child writing to them":
     let
+      options = {AsyncProcessOption.EvalCommand}
       command =
         when defined(windows):
           "tests\\testproc.bat"
         else:
           "tests/testproc.sh"
-      process = await startProcess(command, arguments = @["bigdata"],
-                                   stdoutHandle = AsyncProcess.Pipe,
-                                   stderrHandle = AsyncProcess.Pipe)
-      laterProcess = await startProcess(command, arguments = @["stdin"],
-                                        stdinHandle = AsyncProcess.Pipe)
-    try:
-      await process.stdoutStream.tsource.closeWait()
-      await process.stderrStream.tsource.closeWait()
-      check await process.waitForExit(InfiniteDuration).withTimeout(10.seconds)
-    finally:
-      discard await process.killAndWaitForExit(10.seconds)
-      await process.closeWait()
-      discard await laterProcess.killAndWaitForExit(10.seconds)
-      await laterProcess.closeWait()
+
+    for args in ["bigdata", "bigdata 1>&2"]:
+      let
+        process = await startProcess(command & " " & args, options = options,
+                                     stdoutHandle = AsyncProcess.Pipe,
+                                     stderrHandle = AsyncProcess.Pipe)
+        laterProcess = await startProcess(command, arguments = @["stdin"],
+                                          stdinHandle = AsyncProcess.Pipe)
+      try:
+        await process.stdoutStream.tsource.closeWait()
+        await process.stderrStream.tsource.closeWait()
+        discard await process.waitForExit(InfiniteDuration).wait(10.seconds)
+      finally:
+        discard await process.killAndWaitForExit(10.seconds)
+        await process.closeWait()
+        discard await laterProcess.killAndWaitForExit(10.seconds)
+        await laterProcess.closeWait()
 
   asyncTest "STDOUT and STDERR streams test":
     let options = {AsyncProcessOption.EvalCommand}
