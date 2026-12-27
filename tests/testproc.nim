@@ -184,11 +184,13 @@ suite "Asynchronous process management test suite":
       process = await startProcess(command[0], arguments = @[command[1]],
                                    stdinHandle = AsyncProcess.Pipe,
                                    stdoutHandle = AsyncProcess.Pipe)
+      laterProcess = await startProcess(command[0], arguments = @[command[1]],
+                                        stdinHandle = AsyncProcess.Pipe)
     try:
       await process.stdinStream.tsource.closeWait()
       let
         stdoutFut = process.stdoutStream.read()
-        res = await process.waitForExit(InfiniteDuration)
+        res = await process.waitForExit(10.seconds)
       await allFutures(stdoutFut)
       let stdoutData = stdoutFut.read()
       check:
@@ -196,6 +198,8 @@ suite "Asynchronous process management test suite":
         stdoutData == stdoutExpected
     finally:
       await process.closeWait()
+      discard await laterProcess.killAndWaitForExit(10.seconds)
+      await laterProcess.closeWait()
 
   asyncTest "STDOUT and STDERR streams test":
     let options = {AsyncProcessOption.EvalCommand}
