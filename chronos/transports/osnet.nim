@@ -460,11 +460,13 @@ when defined(linux):
     else:
       IfOther
 
-  proc createNetlinkSocket(pid: Pid): SocketHandle =
+  proc createNetlinkSocket(): SocketHandle =
     var address: Sockaddr_nl
     address.family = cushort(AF_NETLINK)
     address.groups = 0
-    address.pid = cast[uint32](pid)
+    # Let the kernel pick a free port ID. Our PID can already be taken, e.g. by
+    # systemd when we are PID 1 of a container that uses the host's network.
+    address.pid = 0
     var res = osdefs.socket(AF_NETLINK, osdefs.SOCK_DGRAM, NETLINK_ROUTE)
     if res != SocketHandle(-1):
       if osdefs.bindSocket(res, cast[ptr SockAddr](addr address),
@@ -755,7 +757,7 @@ when defined(linux):
     ## Return list of available interfaces.
     var res: seq[NetworkInterface]
     var pid = osdefs.getpid()
-    var sock = createNetlinkSocket(pid)
+    var sock = createNetlinkSocket()
     if sock == InvalidSocketHandle:
       return res
     else:
@@ -770,7 +772,7 @@ when defined(linux):
     ## address ``address``.
     var pid = osdefs.getpid()
     var res = Route()
-    var sock = createNetlinkSocket(pid)
+    var sock = createNetlinkSocket()
     if sock == InvalidSocketHandle:
       res
     else:
