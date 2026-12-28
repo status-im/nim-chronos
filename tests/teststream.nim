@@ -1640,6 +1640,28 @@ suite "Stream Transport test suite":
     server3.stop()
     await server3.closeWait()
 
+  asyncTest "[IP] close() after write() test":
+    let message = createBigMessage(1024 * 1024)
+
+    proc serveClient(server: StreamServer, transp: StreamTransport) {.
+        async: (raises: []).} =
+      try:
+        discard await transp.readLine()
+        discard await transp.write(message)
+        await transp.closeWait()
+      except CatchableError as exc:
+        raiseAssert exc.msg
+
+    let server = createStreamServer(initTAddress("127.0.0.1:0"), serveClient)
+    server.start()
+    let transp = await connect(server.localAddress())
+    discard await transp.write("TEST\r\n")
+    let data = await transp.read().wait(10.seconds)
+    await transp.closeWait()
+    server.stop()
+    await server.closeWait()
+    check len(data) == len(message)
+
   asyncTest "wrapAsyncSocket() failure test":
     check:
       wrapAsyncSocket2(cint(-1)).isErr()
