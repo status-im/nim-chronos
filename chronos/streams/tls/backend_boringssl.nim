@@ -24,7 +24,7 @@
 
 import std/algorithm
 import stew/ptrops
-import boringssl, boringssl_certs/cacert
+import boringssl, webpki_roots
 import ../../[asyncloop, asyncsync, config]
 import ../asyncstream, ../../transports/stream
 import ./common as tlscommon

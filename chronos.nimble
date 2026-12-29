@@ -14,7 +14,8 @@ requires "nim >= 2.2.16",
          "httputils >= 0.5.1",
          "results >= 0.5.0",
          "stew >= 0.5.0",
-         "unittest2 >= 0.2.0"
+         "unittest2 >= 0.2.0",
+         "https://github.com/jmgomez/nim-webpki-roots#mozilla-roots"
 
 import os, strutils
 
