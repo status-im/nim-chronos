@@ -1503,7 +1503,7 @@ proc initSimpleVtbl*(
       res = newSeqUninit[byte](min(n, 64 * 1024))
       total = 0
     while total < n:
-      let b = await readOnceImplWrapper(rstream, addr res[total], res.len - total)
+      let b = await readOnce(rstream, addr res[total], res.len - total)
       if b == 0:
         break
 
@@ -1529,7 +1529,7 @@ proc initSimpleVtbl*(
       n = if n == 0: int.high else: n
       res: int
     while res < n:
-      let b = await readOnceImplWrapper(rstream, addr tmp[0], min(tmp.len, n - res))
+      let b = await readOnce(rstream, addr tmp[0], min(tmp.len, n - res))
       if b == 0:
         break
 
