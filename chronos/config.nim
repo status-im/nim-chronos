@@ -101,6 +101,14 @@ const
   chronosTLSSessionCacheBufferSize* {.intdefine.} = 4096
     ## Default size of chronos TLS Session cache's internal buffer.
 
+  chronosBoringSSL* {.booldefine.}: bool = (NimMajor, NimMinor) >= (2, 0)
+    ## Use the BoringSSL TLS backend instead of BearSSL.
+    ##
+    ## Enabled by default on Nim 2.0 and newer, and disabled by default on
+    ## older Nim versions, which cannot build ``nim-boringssl``. Pass
+    ## ``-d:chronosBoringSSL=false`` to select BearSSL. BearSSL will be
+    ## removed in a later release.
+
   chronosStrictReentrancy* {.booldefine.} = defined(chronosPreviewV5)
     ## Raise an assert if `poll` is re-entered by calling it from an `{.async.}`
     ## function or `callSoon` callback.
@@ -137,4 +145,5 @@ when defined(debug) or defined(chronosConfig):
       chronosStreamDefaultBufferSize)
     printOption("chronosTLSSessionCacheBufferSize",
       chronosTLSSessionCacheBufferSize)
+    printOption("chronosBoringSSL", chronosBoringSSL)
 
