@@ -26,8 +26,8 @@ two share builds with either. BearSSL will be removed in a later release.
        switch("gcc.linkerexe", "g++")
    ```
 
-2. On Windows, install [NASM](https://www.nasm.us), or build with
-   `-d:BORINGSSL_USE_ASM=false`.
+2. On 64-bit Windows, [NASM](https://www.nasm.us) on the `PATH` is optional
+   and makes encryption faster.
 
 A build that does not go through nimble adds the `boringssl` package to its
 paths.
