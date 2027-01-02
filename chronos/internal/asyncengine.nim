@@ -649,8 +649,6 @@ elif defined(windows):
         if setConsoleCtrlHandler(consoleCtrlEventHandler, TRUE) == FALSE:
           return err(osLastError())
         loop.flags.incl(SignalHandlerInstalled)
-      else:
-        return err(ERROR_NOT_SUPPORTED)
 
     let
       flags = WT_EXECUTEINWAITTHREAD
