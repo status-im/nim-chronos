@@ -59,7 +59,11 @@ template newBoundedStreamOverflowError(): ref BoundedStreamOverflowError =
   newException(BoundedStreamOverflowError, "Stream boundary exceeded")
 
 func numRemainingBytes(rstream: BoundedStreamReader): int =
-  int(min(rstream.boundSize.get() - rstream.offset, uint64(high(int))))
+  let
+    numRemaining = rstream.boundSize.get() - rstream.offset
+    numBuffered =
+      if isNil(rstream.buffer): 0'u64 else: uint64(len(rstream.buffer.backend))
+  int(min(numRemaining + numBuffered, uint64(high(int))))
 
 proc readUntilBoundary(
     rstream: BoundedStreamReader, pbytes: pointer, nbytes: int

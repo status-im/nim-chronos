@@ -459,7 +459,7 @@ suite "AsyncStream/ChunkedStream":
         var wstream2 = newChunkedStreamWriter(wstream)
         var s1 = "00000NNz"
         var s2 = "11111NNz"
-        var s3 = "22222NNz"
+        var s3 = "22222NNz33333"
         await wstream2.write("00000")
         await wstream2.write(addr s1[0], len(s1))
         await wstream2.write("11111")
@@ -498,11 +498,10 @@ suite "AsyncStream/ChunkedStream":
       r3 == 13
       string.fromBytes(buffer) == "2222222222NNz"
 
-    # We need to consume all the stream with finish markers, but there will
-    # be no actual data.
+    # We need to consume all the stream with finish markers.
     let left = await rstream2.consume()
     check:
-      left == 0
+      left == 5
       rstream2.atEof() == true
 
     await rstream2.closeWait()
@@ -1425,7 +1424,7 @@ suite "AsyncStream/BoundedStream":
 
   type
     BoundarySizeTest = enum
-      SizeReadWrite, SizeOverflow, SizeIncomplete, SizeEmpty
+      SizeReadWrite, SizeBuffered, SizeOverflow, SizeIncomplete, SizeEmpty
     BoundaryBytesTest = enum
       BoundaryRead, BoundaryDouble, BoundarySize, BoundaryIncomplete,
       BoundaryEmpty
@@ -1545,7 +1544,7 @@ suite "AsyncStream/BoundedStream":
             var wbstream = newBoundedStreamWriter(wstream, uint64(size),
                                                   comparison = cmp)
             case stest
-            of SizeReadWrite:
+            of SizeReadWrite, SizeBuffered:
               for i in 0 ..< 10:
                 await wbstream.write(messagePart)
               await wbstream.finish()
@@ -1599,6 +1598,14 @@ suite "AsyncStream/BoundedStream":
             rbstream.atEof()
           await rbstream.closeWait()
 
+        of SizeBuffered:
+          let
+            line = await rbstream.readLine(sep = "E")
+            response = await rbstream.read()
+          await rbstream.closeWait()
+          check:
+            line == "ABCD"
+            response == message[5 .. ^1]
         of SizeOverflow:
           let response = await rbstream.read()
           await rbstream.closeWait()
@@ -1635,6 +1642,8 @@ suite "AsyncStream/BoundedStream":
 
       asyncTest "BoundedStream(size) reading/writing test [" & suffix & "]":
         await boundedTest(SizeReadWrite, itemSize, itemComp)
+      asyncTest "BoundedStream(size) buffered reading test [" & suffix & "]":
+        await boundedTest(SizeBuffered, itemSize, itemComp)
       asyncTest "BoundedStream(size) overflow test [" & suffix & "]":
         await boundedTest(SizeOverflow, itemSize, itemComp)
       asyncTest "BoundedStream(size) incomplete test [" & suffix & "]":
