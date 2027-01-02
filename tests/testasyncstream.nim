@@ -649,7 +649,7 @@ suite "AsyncStream/ChunkedStream":
 
     # We need to consume all the stream with finish markers, but there will
     # be no actual data.
-    let left = await rstream2.consume()
+    let left = await rstream2.consume(-1)
     check:
       left == 0
       rstream2.atEof() == true
@@ -980,6 +980,7 @@ suite "AsyncStream/ChunkedStream":
     await testChunk(767309, 4457, 173)
     await testChunk(767309, 4457, 173)
     await testChunk(767309, 67000, 67001)
+    await testChunk(65600, 1024, -1)
 
 suite "AsyncStream/TLSStream":
   setup:
@@ -1848,6 +1849,65 @@ suite "AsyncStream/BoundedStream":
     await testSmallChunk(65600, 1024, 17)
     await testSmallChunk(262400, 4096, 61)
     await testSmallChunk(767309, 4457, 173)
+    await testSmallChunk(65600, 1024, -1)
+
+  asyncTest "read(-1) and consume(-1) after readLine":
+    # readLine may over-read into the stream's internal buffer; a
+    # subsequent read(-1)/consume(-1) must return the buffered
+    # remainder, not skip it.
+    block: # read(-1) returns the buffered remainder
+      proc serveClient(server: StreamServer,
+                        transp: StreamTransport) {.async: (raises: []).} =
+        try:
+          var wstream = newAsyncStreamWriter(transp)
+          await wstream.write("first\r\nsecond")
+          await wstream.finish()
+          await wstream.closeWait()
+          await transp.closeWait()
+          server.stop()
+          server.close()
+        except CatchableError as exc:
+          raiseAssert exc.msg
+
+      var server = createStreamServer(initTAddress("127.0.0.1:0"),
+                                      serveClient, {ReuseAddr})
+      server.start()
+      var transp = await connect(server.localAddress())
+      var rstream = newAsyncStreamReader(transp)
+      var rstream2 = newBoundedStreamReader(rstream, 13'u64)
+      check (await rstream2.readLine()) == "first"
+      check string.fromBytes(await rstream2.read(-1)) == "second"
+      await rstream2.closeWait()
+      await rstream.closeWait()
+      await transp.closeWait()
+      await server.join()
+
+    block: # consume(-1) discards and counts the buffered remainder
+      proc serveClient(server: StreamServer,
+                        transp: StreamTransport) {.async: (raises: []).} =
+        try:
+          var wstream = newAsyncStreamWriter(transp)
+          await wstream.write("first\r\nsecond\r\nthird")
+          await wstream.finish()
+          await wstream.closeWait()
+          await transp.closeWait()
+          server.stop()
+          server.close()
+        except CatchableError as exc:
+          raiseAssert exc.msg
+
+      var server = createStreamServer(initTAddress("127.0.0.1:0"),
+                                      serveClient, {ReuseAddr})
+      server.start()
+      var transp = await connect(server.localAddress())
+      var rstream = newAsyncStreamReader(transp)
+      var rstream2 = newBoundedStreamReader(rstream, 20'u64)
+      check (await rstream2.readLine()) == "first"
+      check (await rstream2.consume(-1)) == 13
+      await rstream2.closeWait()
+      await rstream.closeWait()
+      await transp.closeWait()
+      await server.join()
 
   asyncTest "zero-sized streams":
     proc serveClient(server: StreamServer,

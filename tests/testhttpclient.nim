@@ -357,6 +357,78 @@ suite "HTTP client testing suite":
       await req.closeWait()
       await session.closeWait()
 
+    session = createSession(secure)
+    for item in ResponseTests:
+      let ha =
+        if secure:
+          getAddress(address, HttpClientScheme.Secure, item[1])
+        else:
+          getAddress(address, HttpClientScheme.NonSecure, item[1])
+      let (code, data) =
+        await session.fetch(ha.getUri(), maxResponseBodySize = item[2])
+      if code == 200 and data == createBigMessage(item[4], item[2]):
+        inc(counter)
+      try:
+        discard await session.fetch(
+          ha.getUri(), maxResponseBodySize = item[2] - 1)
+      except HttpReadLimitError:
+        inc(counter)
+      let
+        req = HttpClientRequestRef.new(
+          session, ha, maxResponseBodySize = item[2] - 1)
+        response = await req.send()
+      try:
+        discard await response.getBodyBytes()
+      except HttpReadLimitError:
+        inc(counter)
+      try:
+        discard response.getBodyReader()
+      except HttpUseClosedError:
+        inc(counter)
+      await response.closeWait()
+      await req.closeWait()
+      let
+        req2 = HttpClientRequestRef.new(
+          session, ha, maxResponseBodySize = item[2] - 1)
+        response2 = await req2.send()
+      try:
+        discard await response2.consumeBody()
+      except HttpReadLimitError:
+        inc(counter)
+      await response2.closeWait()
+      await req2.closeWait()
+      # Partial reads: a request for more than the limit is rejected even
+      # for chunked bodies (capped at limit + 1 and detected), while a
+      # request within the limit returns just that prefix for chunked
+      # bodies. Sized bodies are rejected up-front from Content-Length,
+      # regardless of the requested count.
+      let
+        req3 = HttpClientRequestRef.new(
+          session, ha, maxResponseBodySize = item[2] - 1)
+        response3 = await req3.send()
+      try:
+        discard await response3.getBodyBytes(item[2])
+      except HttpReadLimitError:
+        inc(counter)
+      await response3.closeWait()
+      await req3.closeWait()
+      let
+        req4 = HttpClientRequestRef.new(
+          session, ha, flags = {HttpClientRequestFlag.CloseConnection},
+          maxResponseBodySize = item[2] - 1)
+        response4 = await req4.send()
+      try:
+        let data = await response4.getBodyBytes(1024)
+        if response4.bodyFlag == HttpClientBodyFlag.Chunked and
+           data == createBigMessage(item[4], 1024):
+          inc(counter)
+      except HttpReadLimitError:
+        if response4.bodyFlag == HttpClientBodyFlag.Sized:
+          inc(counter)
+      await response4.closeWait()
+      await req4.closeWait()
+    await session.closeWait()
+
     await server.stop()
     await server.closeWait()
     return counter
@@ -1369,10 +1441,10 @@ suite "HTTP client testing suite":
     check (await testMethods(true)) == 18
 
   asyncTest "HTTP client response streaming test":
-    check (await testResponseStreamReadingTest(false)) == 8
+    check (await testResponseStreamReadingTest(false)) == 36
 
   asyncTest "HTTP(S) client response streaming test":
-    check (await testResponseStreamReadingTest(true)) == 8
+    check (await testResponseStreamReadingTest(true)) == 36
 
   asyncTest "HTTP client (size) request streaming test":
     check (await testRequestSizeStreamWritingTest(false)) == 2
@@ -1679,6 +1751,9 @@ suite "HTTP client testing suite":
           of "/test":
             let headers = HttpTable.init([("big-header", expectValue)])
             await request.respond(Http200, "ok", headers)
+          of "/redirect":
+            let headers = HttpTable.init([("big-header", expectValue)])
+            await request.redirect(Http302, "/test", headers)
           else:
             await request.respond(Http404, "Page not found")
         except HttpWriteError as exc:
@@ -1719,9 +1794,67 @@ suite "HTTP client testing suite":
       res2.status == 200
       res2.headers.getString("big-header") == expectValue
 
+    let redirectUri =
+      getAddress(address, HttpClientScheme.NonSecure, "/redirect").getUri()
+    expect HttpReadError:
+      discard await session.fetch(redirectUri)
+    let res3 = await session.fetch(
+      redirectUri, maxResponseHeadersSize = HttpMaxHeadersSize * 2)
+    check:
+      res3.status == 200
+      res3.data.bytesToString() == "ok"
+
     await req1.closeWait()
     await req2.closeWait()
     await res2.closeWait()
+    await session.closeWait()
+    await server.stop()
+    await server.closeWait()
+
+  asyncTest "fetch redirect with oversized chunked body":
+    # The body limit must apply when fetch() drains a redirect response
+    # via consumeBody(), not only to the final response.
+    proc process(r: RequestFence): Future[HttpResponseRef] {.
+         async: (raises: [CancelledError]).} =
+      if r.isOk():
+        let request = r.get()
+        try:
+          case request.uri.path
+          of "/redirect":
+            var response = request.getResponse()
+            response.status = Http302
+            response.setHeader("location", "/final")
+            await response.prepare()
+            var data = createBigMessage("REDIRECT", 8192)
+            var offset = 0
+            while offset < len(data):
+              let toWrite = min(1024, len(data) - offset)
+              await response.sendChunk(addr data[offset], toWrite)
+              offset += toWrite
+            await response.finish()
+            response
+          of "/final":
+            await request.respond(Http200, "ok")
+          else:
+            await request.respond(Http404, "Page not found")
+        except HttpWriteError as exc:
+          defaultResponse(exc)
+      else:
+        defaultResponse()
+
+    var server = createServer(initTAddress("127.0.0.1:0"), process, false)
+    server.start()
+    let
+      address = server.instance.localAddress()
+      redirectUri =
+        getAddress(address, HttpClientScheme.NonSecure, "/redirect").getUri()
+      session = HttpSessionRef.new()
+    expect HttpReadLimitError:
+      discard await session.fetch(redirectUri, maxResponseBodySize = 4096)
+    let res = await session.fetch(redirectUri, maxResponseBodySize = 8192)
+    check:
+      res.status == 200
+      res.data.bytesToString() == "ok"
     await session.closeWait()
     await server.stop()
     await server.closeWait()
