@@ -95,47 +95,25 @@ when not(defined(windows)):
       else:
         false
 
-  func toTimeval(a: Duration): Timeval =
-    ## Convert Duration ``a`` to ``Timeval`` object.
-    let nanos = a.nanoseconds
-    let m = nanos mod Second.nanoseconds()
-    Timeval(
-      tv_sec: Time(nanos div Second.nanoseconds()),
-      tv_usec: Suseconds(m div Microsecond.nanoseconds())
-    )
-
   proc waitReady(fd: cint, kind: WaitKind,
                  timeout: Duration): Result[bool, OSErrorCode] =
-    var
-      tv: Timeval
-      fdset =
-        block:
-          var res: TFdSet
-          FD_ZERO(res)
-          FD_SET(SocketHandle(fd), res)
-          res
-
-    let
-      ptv =
-        if not(timeout.isInfinite()):
-          tv = timeout.toTimeval()
-          addr tv
-        else:
-          nil
-      nfd = cint(fd) + 1
-      res =
-        case kind
-        of WaitKind.Read:
-          handleEintr(select(nfd, addr fdset, nil, nil, ptv))
-        of WaitKind.Write:
-          handleEintr(select(nfd, nil, addr fdset, nil, ptv))
-
-    if res > 0:
-      ok(true)
-    elif res == 0:
-      ok(false)
-    else:
-      err(osLastError())
+    let start = Moment.now()
+    var pollfd =
+      case kind
+      of WaitKind.Read: TPollfd(fd: fd, events: POLLIN)
+      of WaitKind.Write: TPollfd(fd: fd, events: POLLOUT)
+    while true:
+      let
+        remaining = timeout - (Moment.now() - start)
+        res = osdefs.poll(addr pollfd, Tnfds(1), remaining.getAsyncTimestamp())
+      if res > 0:
+        return ok(true)
+      if res < 0:
+        let errorCode = osLastError()
+        if errorCode != EINTR:
+          return err(errorCode)
+      if remaining.isZero():
+        return ok(false)
 
   proc safeUnregisterAndCloseFd(fd: AsyncFD): Result[void, OSErrorCode] =
     let loop = getThreadDispatcher()
