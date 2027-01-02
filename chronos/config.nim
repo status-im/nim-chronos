@@ -101,15 +101,6 @@ const
   chronosTLSSessionCacheBufferSize* {.intdefine.} = 4096
     ## Default size of chronos TLS Session cache's internal buffer.
 
-  chronosUseSink* {.booldefine.} = (NimMajor, NimMinor, NimPatch) >= (2, 0, 6)
-    ## Whether or not to use `sink` - using a recent Nim version helps:
-    ## * https://github.com/nim-lang/Nim/issues/23354
-    ## * https://github.com/nim-lang/Nim/issues/22175
-    ##
-    ## https://github.com/nim-lang/Nim/issues/12340 is a particularily serious
-    ## bug but it does not affect chronos' usage as long as values are not
-    ## moved out of Future (at the time of writing we only move values)
-
   chronosStrictReentrancy* {.booldefine.} = defined(chronosPreviewV5)
     ## Raise an assert if `poll` is re-entered by calling it from an `{.async.}`
     ## function or `callSoon` callback.
@@ -147,9 +138,3 @@ when defined(debug) or defined(chronosConfig):
     printOption("chronosTLSSessionCacheBufferSize",
       chronosTLSSessionCacheBufferSize)
 
-when chronosUseSink:
-  template chronosSink*(T: type): type = sink T
-  template chronosMoveSink*(v: sink auto): untyped = move(v)
-else:
-  template chronosSink*(T: type): type = T
-  template chronosMoveSink*(v: sink auto): untyped = v

@@ -1097,39 +1097,38 @@ proc new*(t: typedesc[HttpClientRequestRef], session: HttpSessionRef,
     session, address, meth, version, flags, maxResponseHeadersSize, headers,
     body)
 
-when chronosUseSink:
-  proc new*(t: typedesc[HttpClientRequestRef], session: HttpSessionRef,
-            ha: HttpAddress, meth: HttpMethod = MethodGet,
-            version: HttpVersion = HttpVersion11,
-            flags: set[HttpClientRequestFlag] = {},
-            maxResponseHeadersSize: int = HttpMaxHeadersSize,
-            headers: openArray[HttpHeaderTuple] = [],
-            body: sink seq[byte]): HttpClientRequestRef =
-    let res = HttpClientRequestRef(
-      state: HttpReqRespState.Ready, session: session, meth: meth,
-      version: version, flags: flags, headers: HttpTable.init(headers),
-      address: ha, bodyFlag: HttpClientBodyFlag.Custom,
-      buffer: move(body),
-      headersBuffer:
-        newSeqUninit[byte](max(maxResponseHeadersSize, HttpMaxHeadersSize))
-    )
-    trackCounter(HttpClientRequestTrackerName)
-    res
+proc new*(t: typedesc[HttpClientRequestRef], session: HttpSessionRef,
+          ha: HttpAddress, meth: HttpMethod = MethodGet,
+          version: HttpVersion = HttpVersion11,
+          flags: set[HttpClientRequestFlag] = {},
+          maxResponseHeadersSize: int = HttpMaxHeadersSize,
+          headers: openArray[HttpHeaderTuple] = [],
+          body: sink seq[byte]): HttpClientRequestRef =
+  let res = HttpClientRequestRef(
+    state: HttpReqRespState.Ready, session: session, meth: meth,
+    version: version, flags: flags, headers: HttpTable.init(headers),
+    address: ha, bodyFlag: HttpClientBodyFlag.Custom,
+    buffer: move(body),
+    headersBuffer:
+      newSeqUninit[byte](max(maxResponseHeadersSize, HttpMaxHeadersSize))
+  )
+  trackCounter(HttpClientRequestTrackerName)
+  res
 
-  proc new*(t: typedesc[HttpClientRequestRef], session: HttpSessionRef,
-            url: string, meth: HttpMethod = MethodGet,
-            version: HttpVersion = HttpVersion11,
-            flags: set[HttpClientRequestFlag] = {},
-            maxResponseHeadersSize: int = HttpMaxHeadersSize,
-            headers: openArray[HttpHeaderTuple] = [],
-            body: sink seq[byte]):
-              HttpResult[HttpClientRequestRef] =
-    let ha = ? session.getHttpAddress(parseUri(url)).mapErr(
-      func (e: HttpAddressErrorType): string = $e
-    )
-    ok HttpClientRequestRef.new(
-      session, ha, meth, version, flags, maxResponseHeadersSize, headers,
-      move(body))
+proc new*(t: typedesc[HttpClientRequestRef], session: HttpSessionRef,
+          url: string, meth: HttpMethod = MethodGet,
+          version: HttpVersion = HttpVersion11,
+          flags: set[HttpClientRequestFlag] = {},
+          maxResponseHeadersSize: int = HttpMaxHeadersSize,
+          headers: openArray[HttpHeaderTuple] = [],
+          body: sink seq[byte]):
+            HttpResult[HttpClientRequestRef] =
+  let ha = ? session.getHttpAddress(parseUri(url)).mapErr(
+    func (e: HttpAddressErrorType): string = $e
+  )
+  ok HttpClientRequestRef.new(
+    session, ha, meth, version, flags, maxResponseHeadersSize, headers,
+    move(body))
 
 template get*(t: typedesc[HttpClientRequestRef], session: HttpSessionRef,
               address: HttpAddress | string, version: HttpVersion = HttpVersion11,
