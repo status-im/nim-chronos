@@ -414,7 +414,8 @@ suite "HTTP client testing suite":
       await req3.closeWait()
       let
         req4 = HttpClientRequestRef.new(
-          session, ha, maxResponseBodySize = item[2] - 1)
+          session, ha, flags = {HttpClientRequestFlag.CloseConnection},
+          maxResponseBodySize = item[2] - 1)
         response4 = await req4.send()
       try:
         let data = await response4.getBodyBytes(1024)

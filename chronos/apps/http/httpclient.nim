@@ -1073,6 +1073,8 @@ proc new*(t: typedesc[HttpClientRequestRef], session: HttpSessionRef,
           maxResponseBodySize: int = -1,
           headers: openArray[HttpHeaderTuple] = [],
           body: openArray[byte] = []): HttpClientRequestRef =
+  ## ``maxResponseBodySize`` applies only to ``getBodyBytes`` and ``consumeBody``.
+  ## Callers using ``getBodyReader`` must enforce their own response body size limit.
   let res = HttpClientRequestRef(
     state: HttpReqRespState.Ready, session: session, meth: meth,
     version: version, flags: flags, headers: HttpTable.init(headers),
