@@ -115,10 +115,14 @@ when not(defined(windows)):
       if remaining.isZero():
         return ok(false)
 
-  proc safeUnregisterAndCloseFd(fd: AsyncFD): Result[void, OSErrorCode] =
+  proc safeUnregister(fd: AsyncFD): Result[void, OSErrorCode] =
     let loop = getThreadDispatcher()
     if loop.contains(fd):
       ? unregister2(fd)
+    ok()
+
+  proc safeUnregisterAndCloseFd(fd: AsyncFD): Result[void, OSErrorCode] =
+    ? safeUnregister(fd)
     if closeFd(cint(fd)) != 0:
       err(osLastError())
     else:
@@ -371,13 +375,13 @@ else:
           # pending and so some other consumer reading eventfd or pipe end, in
           # this case we going to ignore error and wait for another event.
           if errorCode != EAGAIN:
-            discard removeReader2(AsyncFD(eventFd))
+            discard safeUnregister(AsyncFD(eventFd))
             retFuture.fail(newException(AsyncError, osErrorMsg(errorCode)))
         elif res != sizeof(data):
-          discard removeReader2(AsyncFD(eventFd))
+          discard safeUnregister(AsyncFD(eventFd))
           retFuture.fail(newException(AsyncError, osErrorMsg(EINVAL)))
         else:
-          let eres = removeReader2(AsyncFD(eventFd))
+          let eres = safeUnregister(AsyncFD(eventFd))
           if eres.isErr():
             retFuture.fail(newException(AsyncError, osErrorMsg(eres.error)))
           else:
@@ -386,7 +390,7 @@ else:
     proc cancellation(udata: pointer) {.gcsafe, raises: [].} =
       if not(retFuture.finished()):
         # Future is already cancelled so we ignore errors.
-        discard removeReader2(AsyncFD(eventFd))
+        discard safeUnregister(AsyncFD(eventFd))
 
     let loop = getThreadDispatcher()
     if not(loop.contains(AsyncFD(eventFd))):
@@ -396,6 +400,7 @@ else:
         return retFuture
     let res = addReader2(AsyncFD(eventFd), continuation)
     if res.isErr():
+      discard safeUnregister(AsyncFD(eventFd))
       retFuture.fail(newException(AsyncError, osErrorMsg(res.error)))
       return retFuture
     retFuture.cancelCallback = cancellation
