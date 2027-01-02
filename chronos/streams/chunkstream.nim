@@ -119,6 +119,25 @@ proc readCrlf(
   except AsyncStreamIncompleteError:
     err("Missing end-of-chunk marker")
 
+# TODO(#814): Validate trailer fields before accepting the terminator.
+# The predicate below only scans for CRLF CRLF, so malformed trailer lines
+# (e.g. `GET /next HTTP/1.1`, `Bad : value`) are accepted, and a missing
+# final empty line can consume a pipelined request and still report the
+# body complete. Validate field names, values, and line endings instead.
+# See https://github.com/status-im/nim-chronos/pull/814#discussion_r5086299798
+#
+# TODO(#814): Expose trailer fields to the caller. This proc currently
+# discards the trailer bytes it consumes. Parse the fields and surface
+# them, e.g. via `ChunkedStreamReader` and through the HTTP client/server,
+# instead of only accepting (and dropping) a well-formed terminator.
+#
+# TODO(#814): Drain buffered bytes before unbuffered source reads after
+# `readMessage`. For a TLS source, records split as `0\r\n` followed by
+# `\r\nNEXT` leave `NEXT` in the buffer populated by `readMessage`, while
+# the source's `read()`/`consume()` bypass that buffer, so a later call
+# can omit those bytes or wait for more data. Drain the buffer first and
+# add a TLS regression test for this record split.
+# See https://github.com/status-im/nim-chronos/pull/814#discussion_r5086299860
 proc readTrailer(
     rstream: ChunkedStreamReader
 ): Future[Result[void, cstring]] {.
