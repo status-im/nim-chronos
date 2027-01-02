@@ -1181,8 +1181,8 @@ when defined(windows):
         # `retFuture` could become finished in 2 cases:
         # 1. OS sends IOCP notification about failure, but we already failed
         #    `retFuture` with proper error.
-        # 2. `accept()` call has been cancelled. Cancellation callback closed
-        #    accepting socket, so OS sends IOCP notification with an
+        # 2. `accept()` call has been cancelled. Cancellation callback cancelled
+        #    the pending operation, so OS sends IOCP notification with an
         #    `ERROR_OPERATION_ABORTED` error.
         return
 
@@ -1234,7 +1234,9 @@ when defined(windows):
     proc cancellationPipe(udata: pointer) {.gcsafe.} =
       if server.apending:
         server.apending = false
-      server.sock.closeHandle()
+      if server.status != ServerStatus.Closed:
+        discard cancelIoEx(HANDLE(server.sock),
+                           cast[POVERLAPPED](addr server.aovl))
 
     if server.local.family in {AddressFamily.IPv4, AddressFamily.IPv6}:
       # TCP Sockets part
