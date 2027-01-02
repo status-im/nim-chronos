@@ -1389,7 +1389,7 @@ proc withTimeout*[T](fut: Future[T], timeout: Duration): Future[bool] {.
     if not(fut.finished()):
       if not isNil(timer):
         clearTimer(timer)
-      fut.cancelSoon()
+      discard fut.tryCancel()
     else:
       fut.completeFuture(false)
     timer = nil
@@ -1453,7 +1453,7 @@ proc waitUntilImpl[F: SomeFuture](fut: F, retFuture: auto,
   cancellation = proc(udata: pointer) {.gcsafe, raises: [].} =
     deadline.removeCallback(continuation)
     if not(fut.finished()):
-      fut.cancelSoon()
+      discard fut.tryCancel()
     else:
       fut.completeFuture(false)
 
@@ -1513,7 +1513,7 @@ proc waitImpl[F: SomeFuture](fut: F, retFuture: auto, timeout: Duration): auto =
     if not(fut.finished()):
       if not(isNil(timer)):
         clearTimer(timer)
-      fut.cancelSoon()
+      discard fut.tryCancel()
     else:
       fut.completeFuture(false)
 
