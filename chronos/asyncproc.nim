@@ -1104,8 +1104,9 @@ proc createPipe(kind: StandardKind
         ? createOsPipe(readFlags, writeFlags)
       else:
         let
-          readFlags: set[DescriptorFlag] = {}
-          writeFlags: set[DescriptorFlag] = {DescriptorFlag.NonBlock}
+          readFlags: set[DescriptorFlag] = {DescriptorFlag.CloseOnExec}
+          writeFlags: set[DescriptorFlag] =
+            {DescriptorFlag.NonBlock, DescriptorFlag.CloseOnExec}
         ? createOsPipe(readFlags, writeFlags)
     ok((read: AsyncFD(pipes.read), write: AsyncFD(pipes.write)))
   of StandardKind.Stdout, StandardKind.Stderr:
@@ -1118,8 +1119,9 @@ proc createPipe(kind: StandardKind
         ? createOsPipe(readFlags, writeFlags)
       else:
         let
-          readFlags: set[DescriptorFlag] = {DescriptorFlag.NonBlock}
-          writeFlags: set[DescriptorFlag] = {}
+          readFlags: set[DescriptorFlag] =
+            {DescriptorFlag.NonBlock, DescriptorFlag.CloseOnExec}
+          writeFlags: set[DescriptorFlag] = {DescriptorFlag.CloseOnExec}
         ? createOsPipe(readFlags, writeFlags)
     ok((read: AsyncFD(pipes.read), write: AsyncFD(pipes.write)))
 

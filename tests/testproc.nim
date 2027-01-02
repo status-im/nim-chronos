@@ -184,11 +184,13 @@ suite "Asynchronous process management test suite":
       process = await startProcess(command[0], arguments = @[command[1]],
                                    stdinHandle = AsyncProcess.Pipe,
                                    stdoutHandle = AsyncProcess.Pipe)
+      laterProcess = await startProcess(command[0], arguments = @[command[1]],
+                                        stdinHandle = AsyncProcess.Pipe)
     try:
       await process.stdinStream.tsource.closeWait()
       let
         stdoutFut = process.stdoutStream.read()
-        res = await process.waitForExit(InfiniteDuration)
+        res = await process.waitForExit(10.seconds)
       await allFutures(stdoutFut)
       let stdoutData = stdoutFut.read()
       check:
@@ -196,6 +198,34 @@ suite "Asynchronous process management test suite":
         stdoutData == stdoutExpected
     finally:
       await process.closeWait()
+      discard await laterProcess.killAndWaitForExit(10.seconds)
+      await laterProcess.closeWait()
+
+  asyncTest "Closing STDOUT and STDERR ends the child writing to them":
+    let
+      options = {AsyncProcessOption.EvalCommand}
+      command =
+        when defined(windows):
+          "tests\\testproc.bat"
+        else:
+          "tests/testproc.sh"
+
+    for args in ["bigdata", "bigdata 1>&2"]:
+      let
+        process = await startProcess(command & " " & args, options = options,
+                                     stdoutHandle = AsyncProcess.Pipe,
+                                     stderrHandle = AsyncProcess.Pipe)
+        laterProcess = await startProcess(command, arguments = @["stdin"],
+                                          stdinHandle = AsyncProcess.Pipe)
+      try:
+        await process.stdoutStream.tsource.closeWait()
+        await process.stderrStream.tsource.closeWait()
+        discard await process.waitForExit(InfiniteDuration).wait(10.seconds)
+      finally:
+        discard await process.killAndWaitForExit(10.seconds)
+        await process.closeWait()
+        discard await laterProcess.killAndWaitForExit(10.seconds)
+        await laterProcess.closeWait()
 
   asyncTest "STDOUT and STDERR streams test":
     let options = {AsyncProcessOption.EvalCommand}
