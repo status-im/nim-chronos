@@ -290,10 +290,12 @@ when defined(nimdoc) and not defined(windows):
   proc removeProcess*(procHandle: ProcessHandle) {.raises: [OSError].} = discard
   proc addSignal2*(signal: int, cb: CallbackFunc,
                    udata: pointer = nil): Result[SignalHandle, OSErrorCode] = discard
-  proc removeSignal2*(signalHandle: SignalHandle): Result[void, OSErrorCode] = discard
+  proc removeSignal2*(signalHandle: SignalHandle,
+                      aftercb: CallbackFunc = nil): Result[void, OSErrorCode] = discard
   proc addSignal*(signal: int, cb: CallbackFunc,
                   udata: pointer = nil): SignalHandle {.raises: [OSError].} = discard
-  proc removeSignal*(signalHandle: SignalHandle) {.raises: [OSError].} = discard
+  proc removeSignal*(signalHandle: SignalHandle,
+                     aftercb: CallbackFunc = nil) {.raises: [OSError].} = discard
 
   proc `==`*(x: AsyncFD, y: AsyncFD): bool {.borrow, gcsafe.}
 
@@ -339,6 +341,10 @@ elif defined(windows):
       udata: pointer
       ovlref: RefCustomOverlapped
       ovl: pointer
+      cb: CallbackFunc
+      flags: ULONG
+      outstanding: int
+      aftercb: CallbackFunc
 
     WaitableHandle* = ref PostCallbackData
     ProcessHandle* = distinct WaitableHandle
@@ -469,6 +475,16 @@ elif defined(windows):
     getThreadDispatcher().handles.excl(fd)
 
   {.push stackTrace: off.}
+  proc addOutstanding(memLoc: var int, x: int): int {.inline.} =
+    when declared(atomicAddFetch):
+      atomicAddFetch(memLoc.addr, x, ATOMIC_SEQ_CST)
+    elif defined(vcc) or defined(clang_cl):
+      # `_InterlockedExchangeAdd` returns the previous value
+      addAndFetch(memLoc.addr, x) + x
+    else:
+      # The plain fallback of `addAndFetch` already returns the new value
+      addAndFetch(memLoc.addr, x)
+
   proc waitableCallback(param: pointer, timerOrWaitFired: BYTE) {.
        stdcallbackFunc.} =
     # This procedure will be executed in `wait thread`, so it must not use
@@ -477,12 +493,27 @@ elif defined(windows):
     # because we unable to indicate this error.
     if isNil(param): return
     var wh = cast[ptr PostCallbackData](param)
+    discard addOutstanding(wh[].outstanding, 1)
     # We ignore result of postQueueCompletionStatus() call because we unable to
     # indicate error.
     discard postQueuedCompletionStatus(
       wh[].ioPort, DWORD(timerOrWaitFired and 0xFF'u8),
       ULONG_PTR(wh[].handleFd), wh[].ovl)
   {.pop.}
+
+  proc releaseWaitable(wh: ptr PostCallbackData) =
+    if not(isNil(wh[].aftercb)):
+      wh[].aftercb(nil)
+    GC_unref(cast[WaitableHandle](wh))
+
+  proc waitableContinuation(udata: pointer) =
+    let
+      ovl = cast[PtrCustomOverlapped](udata)
+      wh = cast[ptr PostCallbackData](ovl.data.udata)
+    wh[].cb(udata)
+    if (wh[].flags and WT_EXECUTEONLYONCE) != 0 or
+       addOutstanding(wh[].outstanding, -1) == 0:
+      releaseWaitable(wh)
 
   proc registerWaitable*(
          handle: HANDLE,
@@ -505,14 +536,19 @@ elif defined(windows):
     ## NOTE: This is private procedure, not supposed to be publicly available,
     ## please use ``waitForSingleObject()``.
     let loop = getThreadDispatcher()
-    var ovl = RefCustomOverlapped(data: CompletionData(cb: cb))
+    var ovl = RefCustomOverlapped(
+      data: CompletionData(cb: waitableContinuation))
 
     var whandle = (ref PostCallbackData)(
       ioPort: loop.getIoHandler(),
       handleFd: AsyncFD(handle),
       udata: udata,
       ovlref: ovl,
-      ovl: cast[pointer](ovl)
+      ovl: cast[pointer](ovl),
+      cb: cb,
+      flags: flags,
+      # The registration is outstanding until Windows has ended the wait
+      outstanding: 1
     )
 
     ovl.data.udata = cast[pointer](whandle)
@@ -523,6 +559,7 @@ elif defined(windows):
       else:
         DWORD(timeout.milliseconds)
 
+    GC_ref(whandle)
     if registerWaitForSingleObject(addr(whandle[].waitFd), handle,
                                    cast[WAITORTIMERCALLBACK](waitableCallback),
                                    cast[pointer](whandle),
@@ -531,9 +568,24 @@ elif defined(windows):
       ovl.data.udata = nil
       whandle.ovlref = nil
       whandle.ovl = nil
+      GC_unref(whandle)
       return err(osLastError())
 
     ok(WaitableHandle(whandle))
+
+  proc closeWaitable*(wh: WaitableHandle): Result[void, OSErrorCode] {.
+       gcsafe, raises: [].}
+
+  proc waitableUnregistered(udata: pointer) =
+    # The completion event of the unregistered wait is signaled
+    let
+      ovl = cast[PtrCustomOverlapped](udata)
+      hWait = cast[ptr PostCallbackData](ovl.data.udata)
+      pdata = cast[ptr PostCallbackData](hWait[].udata)
+    discard closeWaitable(cast[WaitableHandle](hWait))
+    discard closeFd(HANDLE(hWait[].handleFd))
+    if addOutstanding(pdata[].outstanding, -1) == 0:
+      releaseWaitable(pdata)
 
   proc closeWaitable*(wh: WaitableHandle): Result[void, OSErrorCode] =
     ## Close waitable handle ``wh`` and clear all the resources. It is safe
@@ -546,10 +598,32 @@ elif defined(windows):
     let pdata = (ref PostCallbackData)(wh)
     # We are not going to clear `ref` fields in PostCallbackData object because
     # it possible that callback is already scheduled.
+    if (pdata.flags and WT_EXECUTEONLYONCE) == 0:
+      var sa = getSecurityAttributes()
+      let
+        flags = WT_EXECUTEONLYONCE
+        event = createEvent(addr sa, DWORD(0), DWORD(0), nil)
+      if event == HANDLE(0):
+        return err(osLastError())
+      let hWait = registerWaitable(event, flags, InfiniteDuration,
+                                   waitableUnregistered,
+                                   cast[pointer](pdata)).valueOr:
+        discard closeFd(event)
+        return err(error)
+      if unregisterWaitEx(pdata.waitFd, event) == 0:
+        let res = osLastError()
+        if res != ERROR_IO_PENDING:
+          discard closeWaitable(hWait)
+          discard closeFd(event)
+          return err(res)
+      return ok()
     if unregisterWait(pdata.waitFd) == 0:
       let res = osLastError()
       if res != ERROR_IO_PENDING:
         return err(res)
+    elif pdata.outstanding == 1:
+      # The wait is unregistered and no callback was scheduled
+      GC_unref(wh)
     ok()
 
   proc addProcess2*(pid: int, cb: CallbackFunc,
@@ -662,9 +736,15 @@ elif defined(windows):
       return err(error)
     ok(SignalHandle(hWait))
 
-  proc removeSignal2*(signalHandle: SignalHandle): Result[void, OSErrorCode] =
-    ## Remove watching signal ``signal``.
+  proc removeSignal2*(signalHandle: SignalHandle,
+                      aftercb: CallbackFunc = nil): Result[void, OSErrorCode] =
+    ## Stop watching the signal associated with ``signalHandle``.
+    ##
+    ## Pending signal callbacks may still be executed after this procedure
+    ## returns. If specified, ``aftercb`` is called once the wait has been
+    ## unregistered and all pending signal callbacks have returned.
     ? closeWaitable(WaitableHandle(signalHandle))
+    WaitableHandle(signalHandle).aftercb = aftercb
     ok()
 
   proc addSignal*(signal: int, cb: CallbackFunc,
@@ -676,10 +756,11 @@ elif defined(windows):
     addSignal2(signal, cb, udata).valueOr:
       raise newException(ValueError, osErrorMsg(error))
 
-  proc removeSignal*(signalHandle: SignalHandle) {.
+  proc removeSignal*(signalHandle: SignalHandle,
+                     aftercb: CallbackFunc = nil) {.
        raises: [ValueError].} =
     ## Remove signal's watching using signal descriptor ``signalfd``.
-    let res = removeSignal2(signalHandle)
+    let res = removeSignal2(signalHandle, aftercb)
     if res.isErr():
       raise newException(ValueError, osErrorMsg(res.error()))
 
@@ -1246,9 +1327,16 @@ elif defined(macosx) or defined(freebsd) or defined(netbsd) or
         return err(osdefs.EBADF)
       ok(ProcessHandle(procfd))
 
-    proc removeSignal2*(signalHandle: SignalHandle): Result[void, OSErrorCode] =
+    proc removeSignal2*(
+           signalHandle: SignalHandle,
+           aftercb: CallbackFunc = nil
+         ): Result[void, OSErrorCode] =
       ## Remove watching signal ``signal``.
-      getThreadDispatcher().selector.unregister2(cint(signalHandle))
+      let loop = getThreadDispatcher()
+      ? loop.selector.unregister2(cint(signalHandle))
+      if not(isNil(aftercb)):
+        loop.callbacks.addLast(AsyncCallback(function: aftercb))
+      ok()
 
     proc removeProcess2*(procHandle: ProcessHandle): Result[void, OSErrorCode] =
       ## Remove process' watching using process' descriptor ``procfd``.
@@ -1263,10 +1351,11 @@ elif defined(macosx) or defined(freebsd) or defined(netbsd) or
       ## via ``removeSignal``.
       addSignal2(signal, cb, udata).tryGet()
 
-    proc removeSignal*(signalHandle: SignalHandle) {.
+    proc removeSignal*(signalHandle: SignalHandle,
+                       aftercb: CallbackFunc = nil) {.
          raises: [OSError].} =
       ## Remove watching signal ``signal``.
-      removeSignal2(signalHandle).tryGet()
+      removeSignal2(signalHandle, aftercb).tryGet()
 
     proc addProcess*(pid: int, cb: CallbackFunc,
                      udata: pointer = nil): ProcessHandle {.
