@@ -460,7 +460,7 @@ when defined(linux):
     else:
       IfOther
 
-  proc createNetlinkSocket(): SocketHandle =
+  proc createNetlinkSocket(): tuple[sock: SocketHandle, pid: Pid] =
     var address: Sockaddr_nl
     address.family = cushort(AF_NETLINK)
     address.groups = 0
@@ -473,7 +473,17 @@ when defined(linux):
                           SockLen(sizeof(Sockaddr_nl))) != 0:
         discard osdefs.close(res)
         res = SocketHandle(-1)
-    res
+    if res == SocketHandle(-1):
+      return (sock: res, pid: default(Pid))
+    # Report the port ID the kernel assigned, so that requests can carry
+    # it as `nlmsg_pid`, matching the bound socket.
+    var bound: Sockaddr_nl
+    var boundLen = SockLen(sizeof(bound))
+    if osdefs.getsockname(res, cast[ptr SockAddr](addr bound),
+                          addr boundLen) != 0:
+      discard osdefs.close(res)
+      return (sock: SocketHandle(-1), pid: default(Pid))
+    (sock: res, pid: cast[Pid](bound.pid))
 
   proc sendLinkMessage(fd: SocketHandle, pid: Pid, seqno: uint32,
                           ntype: uint16, nflags: uint16): bool =
@@ -756,8 +766,7 @@ when defined(linux):
   proc getInterfaces*(): seq[NetworkInterface] {.raises: [].} =
     ## Return list of available interfaces.
     var res: seq[NetworkInterface]
-    var pid = osdefs.getpid()
-    var sock = createNetlinkSocket()
+    let (sock, pid) = createNetlinkSocket()
     if sock == InvalidSocketHandle:
       return res
     else:
@@ -770,9 +779,8 @@ when defined(linux):
   proc getBestRoute*(address: TransportAddress): Route {.raises: [].} =
     ## Return best applicable OS route, which will be used for connecting to
     ## address ``address``.
-    var pid = osdefs.getpid()
     var res = Route()
-    var sock = createNetlinkSocket()
+    let (sock, pid) = createNetlinkSocket()
     if sock == InvalidSocketHandle:
       res
     else:
