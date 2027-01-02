@@ -2934,6 +2934,9 @@ proc close*(transp: StreamTransport) =
         else:
           # If readStreamLoop() is running, it will be properly finished inside
           # of readStreamLoop().
+          # A pending read would make closesocket() reset the connection.
+          discard cancelIoEx(HANDLE(transp.fd),
+                             cast[POVERLAPPED](addr transp.rovl))
           closeSocket(transp.fd)
     else:
       if transp.kind == TransportKind.Pipe:
