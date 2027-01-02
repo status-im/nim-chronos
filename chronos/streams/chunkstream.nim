@@ -19,11 +19,13 @@ export asyncloop, asyncstream, stream, timer, common, results
 const
   ChunkBufferSize = chronosStreamDefaultBufferSize
   MaxChunkHeaderSize = 64
+  MaxChunkTrailerSize = 8192
   ChunkHeaderValueSize = 8
     # This is limit for chunk size to 8 hexadecimal digits, so maximum
     # chunk size for this implementation become:
     # 2^32 == FFFF_FFFF'u32 == 4,294,967,295 bytes.
   CRLF = @[byte(0x0D), byte(0x0A)]
+  TrailerMark = CRLF & CRLF
 
 type
   ChunkedStreamReader* = ref object of AsyncStreamReader
@@ -58,6 +60,8 @@ proc hexValue*(c: byte): int =
 proc getChunkSize(buffer: openArray[byte]): Result[uint64, cstring] =
   # We using `uint64` representation, but allow only 2^32 chunk size,
   # ChunkHeaderValueSize.
+  if len(buffer) == 0 or hexValue(buffer[0]) < 0:
+    return err("Incorrect chunk size encoding")
   var res = 0'u64
   for i in 0 ..< min(len(buffer), ChunkHeaderValueSize + 1):
     let value = hexValue(buffer[i])
@@ -115,6 +119,37 @@ proc readCrlf(
   except AsyncStreamIncompleteError:
     err("Missing end-of-chunk marker")
 
+proc readTrailer(
+    rstream: ChunkedStreamReader
+): Future[Result[void, cstring]] {.
+    async: (raises: [CancelledError, AsyncStreamError])
+.} =
+  var
+    size = 0
+    state = len(CRLF)  # CRLF of the last chunk header
+
+  proc predicate(data: openArray[byte]): tuple[consumed: int, done: bool] =
+    for i, ch in data:
+      inc(size)
+      if ch == TrailerMark[state]:
+        inc(state)
+      elif ch == TrailerMark[0]:
+        state = 1
+      else:
+        state = 0
+      if state >= len(TrailerMark) or size >= MaxChunkTrailerSize:
+        return (i + 1, true)
+    (len(data), len(data) == 0)
+
+  await rstream.rsource.readMessage(predicate)
+
+  if state == len(TrailerMark):
+    ok()
+  elif size == MaxChunkTrailerSize:
+    err("Chunk trailer exceeds maximum size")
+  else:
+    err("Missing end-of-chunk marker")
+
 proc readHeader(
     rstream: ChunkedStreamReader
 ): Future[Result[uint64, cstring]] {.
@@ -138,8 +173,8 @@ proc readHeader(
     chunkSize = ?getChunkSize(buffer.toOpenArray(0, res - len(CRLF) - 1))
 
   if chunkSize == 0'u64:
-    # Reading trailing line for last chunk
-    ?(await rstream.readCrlf())
+    # Reading trailer fields and trailing line for last chunk
+    ?(await rstream.readTrailer())
     rstream.endOfChunk = false
   ok chunkSize
 

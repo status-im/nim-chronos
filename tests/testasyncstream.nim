@@ -705,9 +705,9 @@ suite "AsyncStream/ChunkedStream":
   asyncTest "test vectors":
     const ChunkedVectors = [
       ["4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n",
-       "Wikipedia in\r\n\r\nchunks."],
+       "Wikipedia in\r\n\r\nchunks.", ""],
       ["4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n0\r\n\r\n",
-       "Wikipedia in\r\n\r\nchunks."],
+       "Wikipedia in\r\n\r\nchunks.", "0\r\n\r\n"],
       ["3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key1\"" &
        "\r\n\r\nA\r\n\r\n" &
        "3b\r\n--f98f0\r\nContent-Disposition: form-data; name=\"key2\"" &
@@ -722,13 +722,19 @@ suite "AsyncStream/ChunkedStream":
        "\r\n\r\nB\r\n" &
        "--f98f0\r\nContent-Disposition: form-data; name=\"key3\"" &
        "\r\n\r\nC\r\n" &
-       "--f98f0--\r\n"
+       "--f98f0--\r\n", ""
       ],
       ["4;position=1\r\nWiki\r\n5;position=2\r\npedia\r\nE;position=3\r\n" &
        " in\r\n\r\nchunks.\r\n0;position=4\r\n\r\n",
-       "Wikipedia in\r\n\r\nchunks."],
+       "Wikipedia in\r\n\r\nchunks.", ""],
+      ["4\r\nWiki\r\n0\r\nRepr-Digest: " &
+       "sha-256=:Y+xp/eMA5tYEAInfnW8nq2Hx0HkzxssEmFljOGue1LY=:\r\n\r\n",
+       "Wiki", ""],
+      ["4\r\nWiki\r\n0\r\nServer-Timing: db;dur=53\r\nETag: \"1\"\r\n\r\n" &
+       "0\r\n\r\n",
+       "Wiki", "0\r\n\r\n"],
     ]
-    proc checkVector(inputstr: string): Future[string] {.async.} =
+    proc checkVector(inputstr: string): Future[array[2, string]] {.async.} =
       proc serveClient(server: StreamServer,
                        transp: StreamTransport) {.async: (raises: []).} =
         try:
@@ -751,16 +757,18 @@ suite "AsyncStream/ChunkedStream":
       var rstream2 = newChunkedStreamReader(rstream)
       var res = await rstream2.read()
       var ress = string.fromBytes(res)
+      var rest = string.fromBytes(await rstream.read())
       await rstream2.closeWait()
       await rstream.closeWait()
       await transp.closeWait()
       await server.join()
-      result = ress
+      result = [ress, rest]
 
     for i in 0..<len(ChunkedVectors):
       var r = await checkVector(ChunkedVectors[i][0])
       check:
-        r == ChunkedVectors[i][1]
+        r[0] == ChunkedVectors[i][1]
+        r[1] == ChunkedVectors[i][2]
 
   asyncTest "incorrect chunk":
     const IncompleteVectors = [
@@ -776,7 +784,10 @@ suite "AsyncStream/ChunkedStream":
       "FFFFFFFF0\r\n1",
       "FFFFFFFF \r\n1",
       "FFFFFFFF ;\r\n1",
-      "z\r\n1"
+      "z\r\n1",
+      "\r\n\r\n",
+      ";\r\n\r\n",
+      "0\r\nETag: \"1\"\r\n",
     ]
     proc checkVector(inputstr: string) {.async.} =
       proc serveClient(server: StreamServer,
@@ -860,8 +871,11 @@ suite "AsyncStream/ChunkedStream":
 
     var data1 = createBigMessage("REQUESTSTREAMMESSAGE", 65600)
     var data2 = createBigMessage("REQUESTSTREAMMESSAGE", 262400)
+    var data3 = "0\r\n".toBytes() &
+      createBigMessage("ETag: \"1\"\r\n", 65600) & "\r\n\r\n".toBytes()
     await checkTooBigChunkHeader(data1)
     await checkTooBigChunkHeader(data2)
+    await checkTooBigChunkHeader(data3)
 
   asyncTest "read/write":
     proc checkVector(inputstr: seq[byte],
