@@ -1374,6 +1374,7 @@ suite "Stream Transport test suite":
     asyncTest prefixes[i] & "accept() after connect() and close() test":
       var server = createStreamServer(address, flags = {ReuseAddr})
       var accepted = 0
+      let joinFut = server.join()
 
       proc acceptTask(server: StreamServer) {.async.} =
         let transp = await server.accept()
@@ -1383,6 +1384,19 @@ suite "Stream Transport test suite":
           inc(accepted)
 
       try:
+        when defined(windows):
+          if addresses[i].family != AddressFamily.Unix:
+            type Linger = object
+              onoff, linger: uint16
+
+            let transp = await connect(server.local)
+            var linger = Linger(onoff: 1, linger: 0)
+            check setSockOpt2(transp.fd, SOL_SOCKET, SO_LINGER, addr linger,
+                              sizeof(linger)).isOk()
+            await transp.closeWait()
+            await sleepAsync(50.milliseconds)
+            expect TransportAbortedError:
+              discard await server.accept().wait(5.seconds)
         for i in 0 ..< TestsCount:
           var transp = await connect(server.local)
           await transp.closeWait()
@@ -1390,6 +1404,7 @@ suite "Stream Transport test suite":
           if not(await withTimeout(acceptFut, 5.seconds)):
             break
           await acceptFut
+        check not(joinFut.finished())
       finally:
         await server.closeWait()
 

@@ -1161,12 +1161,10 @@ when defined(windows):
           # CancelIO() interrupt or close.
           server.asock.closeSocket()
           retFuture.fail(getServerUseClosedError())
-          server.clean()
         of WSAENETDOWN, WSAENETRESET, WSAECONNABORTED, WSAECONNRESET,
            WSAETIMEDOUT, ERROR_NETNAME_DELETED:
           server.asock.closeSocket()
           retFuture.fail(getConnectionAbortedError(ovl.data.errCode))
-          server.clean()
         else:
           server.asock.closeSocket()
           retFuture.fail(getTransportOsError(ovl.data.errCode))
@@ -1221,7 +1219,6 @@ when defined(windows):
         of ERROR_OPERATION_ABORTED, ERROR_PIPE_NOT_CONNECTED:
           # CancelIO() interrupt or close call.
           retFuture.fail(getServerUseClosedError())
-          server.clean()
         else:
           discard closeHandle(HANDLE(server.sock))
           server.sock = server.createAcceptPipe().valueOr:
