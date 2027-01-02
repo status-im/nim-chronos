@@ -73,6 +73,30 @@ suite "Signal handling test suite":
   asyncTest "waitSignal(SIGTERM) test":
     check await testWait(SIGTERM)
 
+  asyncTest "waitSignal() signal handler restore test":
+    when defined(windows):
+      skip()
+    else:
+      proc handler(signal: cint) {.noconv.} =
+        discard
+
+      var
+        action = Sigaction(sa_handler: handler)
+        oldAction: Sigaction
+      check:
+        sigaction(SIGINT, action, oldAction) == 0
+        await testWait(SIGINT)
+        sigaction(SIGINT, oldAction, action) == 0
+        action.sa_handler == handler
+
+  when defined(linux):
+    asyncTest "waitSignal() failure test":
+      expect AsyncError:
+        try:
+          await waitSignal(65).wait(5.seconds)
+        except AsyncTimeoutError:
+          discard # AsyncTimeoutError is an AsyncError, but not a pass
+
   # This test doesn't work well in test suite, because it generates CTRL+C
   # event in Windows console, parent process receives this signal and stops
   # test suite execution.

@@ -1,0 +1,45 @@
+name: Version Sync
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Package and user-agent versions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Check version sync
+        shell: bash
+        run: |
+          package_version=$(awk -F '"' '/^version[[:space:]]*=/ { print $2 }' chronos.nimble)
+          agent_version=$(awk '
+            /ChronosMajor\*/ { major = $NF }
+            /ChronosMinor\*/ { minor = $NF }
+            /ChronosPatch\*/ { patch = $NF }
+            END { print major "." minor "." patch }
+          ' chronos/apps/http/httpagent.nim)
+
+          if [[ "$package_version" != "$agent_version" ]]; then
+            echo "::error file=chronos.nimble::Package version $package_version does not match HTTP user-agent version $agent_version"
+            exit 1
+          fi
+
+          # Chronos releases use even minor versions.
+          minor_version=${package_version#*.}
+          minor_version=${minor_version%%.*}
+          if (( minor_version % 2 != 0 )); then
+            echo "::error file=chronos.nimble::Release version $package_version must have an even minor version"
+            exit 1
+          fi
+
+          echo "Versions match: $package_version"

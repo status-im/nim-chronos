@@ -10,7 +10,7 @@ import ../chronos, ../chronos/unittest2/asynctests
 
 when defined(posix):
   import stew/ptrops
-  import ../chronos/[config, osdefs, osutils]
+  import ../chronos/[config, osdefs, osutils, selectors2]
 
 when defined(windows):
   import ../chronos/osdefs
@@ -168,6 +168,54 @@ suite "Asynchronous issues test suite":
       check false
 
   when defined(posix):
+    test "Selector notification test":
+      let
+        selector = newSelector[int]()
+        event = newSelectEvent()
+      var sockets: array[2, cint]
+      check socketpair(osdefs.AF_UNIX, osdefs.SOCK_STREAM, 0, sockets) == 0
+      selector.registerEvent(event, 0)
+      selector.registerHandle(SocketHandle(sockets[0]), {Event.Read}, 0)
+      selector.updateHandle(SocketHandle(sockets[0]), {Event.Write})
+      event.trigger()
+      var events: set[Event]
+      for key in selector.select(0):
+        events.incl(key.events)
+      check events == {Event.User, Event.Write}
+      selector.unregister(SocketHandle(sockets[0]))
+      selector.unregister(event)
+      event.close()
+      selector.close()
+      for socket in sockets:
+        discard osdefs.close(socket)
+
+    asyncTest "Reader notification with many descriptors [poll()] test":
+      func setFlag(udata: pointer) =
+        let flag = cast[ptr bool](udata)
+        flag[] = true
+
+      var
+        sockets: array[chronosEventsCount div 2 + 1, array[2, cint]]
+        readerFlag: bool
+      for i in 0 ..< sockets.len:
+        check socketpair(osdefs.AF_UNIX, osdefs.SOCK_STREAM, 0, sockets[i]) == 0
+        for socket in sockets[i]:
+          check:
+            setDescriptorBlocking(socket, false).isOk()
+            register2(AsyncFD(socket)).isOk()
+            addReader2(AsyncFD(socket), setFlag, addr readerFlag).isOk()
+
+      var b = 42.byte
+      check handleEintr(osdefs.write(sockets[^1][0], addr b, 1)) == 1
+      await sleepAsync(ZeroDuration)
+      check readerFlag
+
+      for pair in sockets:
+        for socket in pair:
+          check unregister2(AsyncFD(socket)).isOk()
+          discard osdefs.close(socket)
+      await sleepAsync(ZeroDuration)  # Spurious callbacks after unregister2
+
     asyncTest "Reader notification after buffer got full [poll()] test":
       var sockets: array[2, cint]
       check:
@@ -195,14 +243,41 @@ suite "Asynchronous issues test suite":
         register2(AsyncFD(sockets[0])).isOk()
         addReader2(AsyncFD(sockets[0]), setFlag, addr readerFlag).isOk()
         addWriter2(AsyncFD(sockets[0]), setFlag, addr writerFlag).isOk()
-      await sleepAsync(0.seconds)
+      await sleepAsync(ZeroDuration)
       check:
         readerFlag and writerFlag
+        removeReader2(AsyncFD(sockets[0])).isOk()
+
+      await sleepAsync(ZeroDuration)  # Spurious callbacks after removeReader2
+      writerFlag = false
+      await sleepAsync(10.milliseconds)
+      check:
+        not(writerFlag)
         unregister2(AsyncFD(sockets[0])).isOk()
 
       discard osdefs.close(sockets[0])
       when chronosEventEngine != "poll":
         discard osdefs.close(sockets[1])
+
+    asyncTest "Reader notification without datagram [poll()] test":
+      var counter = 0
+      proc client(transp: DatagramTransport,
+                  remote: TransportAddress) {.async: (raises: []).} =
+        inc(counter)
+
+      let
+        ta = initTAddress("127.0.0.1:0")
+        transp1 = newDatagramTransport(client, local = ta)
+        transp2 = newDatagramTransport(
+          client, remote = transp1.localAddress(), local = ta)
+      check osdefs.shutdown(SocketHandle(transp2.fd), SHUT_WR) == 0
+      let sendFut = transp2.send(@[42.byte])
+      await sleepAsync(10.milliseconds)
+      check:
+        counter == 0
+        sendFut.finished()
+
+      await allFutures(transp1.closeWait(), transp2.closeWait())
 
     template runDuplicateReadEventTest(numReadBytes, numWriteBytes: int) =
       var sockets: array[2, cint]

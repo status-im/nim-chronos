@@ -860,6 +860,24 @@ suite "Stream Transport test suite":
           skip()
         else:
           check await(testSendFile(addresses[i])) == FilesCount
+
+    asyncTest prefixes[i] & "writeFile() past end of file test":
+      when defined(windows) or defined(emscripten) or (sizeof(int) == 4):
+        skip()
+      else:
+        let
+          server = createStreamServer(address, flags = {ReuseAddr})
+          fhandle = open(filesTestName())
+          handle = int(getFileHandle(fhandle))
+          offset = uint(getFileSize(fhandle)) - 1
+          transp = await connect(server.local)
+          peer = await server.accept()
+        check (await transp.writeFile(handle, offset, 2)) == 1
+        close(fhandle)
+        await transp.closeWait()
+        await peer.closeWait()
+        await server.closeWait()
+
     asyncTest prefixes[i] & "Connection refused test":
       proc testConnectionRefused(address: TransportAddress): Future[bool] {.async.} =
         try:
@@ -1356,6 +1374,7 @@ suite "Stream Transport test suite":
     asyncTest prefixes[i] & "accept() after connect() and close() test":
       var server = createStreamServer(address, flags = {ReuseAddr})
       var accepted = 0
+      let joinFut = server.join()
 
       proc acceptTask(server: StreamServer) {.async.} =
         let transp = await server.accept()
@@ -1365,6 +1384,19 @@ suite "Stream Transport test suite":
           inc(accepted)
 
       try:
+        when defined(windows):
+          if addresses[i].family != AddressFamily.Unix:
+            type Linger = object
+              onoff, linger: uint16
+
+            let transp = await connect(server.local)
+            var linger = Linger(onoff: 1, linger: 0)
+            check setSockOpt2(transp.fd, SOL_SOCKET, SO_LINGER, addr linger,
+                              sizeof(linger)).isOk()
+            await transp.closeWait()
+            await sleepAsync(50.milliseconds)
+            expect TransportAbortedError:
+              discard await server.accept().wait(5.seconds)
         for i in 0 ..< TestsCount:
           var transp = await connect(server.local)
           await transp.closeWait()
@@ -1372,6 +1404,7 @@ suite "Stream Transport test suite":
           if not(await withTimeout(acceptFut, 5.seconds)):
             break
           await acceptFut
+        check not(joinFut.finished())
       finally:
         await server.closeWait()
 
@@ -1473,6 +1506,28 @@ suite "Stream Transport test suite":
         await test4(address).wait(5.seconds)
       except AsyncTimeoutError:
         check false
+
+    asyncTest prefixes[i] & "accept() after cancelled accept() test":
+      let server = createStreamServer(address, flags = {ReuseAddr})
+      try:
+        await server.accept().cancelAndWait()
+        let
+          acceptFut = server.accept()
+          transp = await connect(server.local).wait(5.seconds)
+          peer = await acceptFut.wait(5.seconds)
+        await allFutures(peer.closeWait(), transp.closeWait())
+
+        if addresses[i].family == AddressFamily.Unix:
+          let
+            acceptFut = server.accept()
+            connectFut = connect(server.local)
+          await acceptFut.cancelAndWait()
+          let
+            peer = await server.accept().wait(5.seconds)
+            transp = await connectFut
+          await allFutures(peer.closeWait(), transp.closeWait())
+      finally:
+        await server.closeWait()
 
     asyncTest prefixes[i] & "write() queue notification on close() test":
       var server = createStreamServer(address, flags = {ReuseAddr, NoPipeFlash})
@@ -1621,6 +1676,53 @@ suite "Stream Transport test suite":
 
     server3.stop()
     await server3.closeWait()
+
+  asyncTest "[IP] close() after write() test":
+    let message = createBigMessage(1024 * 1024)
+
+    proc serveClient(server: StreamServer, transp: StreamTransport) {.
+        async: (raises: []).} =
+      try:
+        discard await transp.readLine()
+        discard await transp.write(message)
+        await transp.closeWait()
+      except CatchableError as exc:
+        raiseAssert exc.msg
+
+    let server = createStreamServer(initTAddress("127.0.0.1:0"), serveClient)
+    server.start()
+    let transp = await connect(server.localAddress())
+    discard await transp.write("TEST\r\n")
+    let data = await transp.read().wait(10.seconds)
+    await transp.closeWait()
+    server.stop()
+    await server.closeWait()
+    check len(data) == len(message)
+
+  asyncTest "wrapAsyncSocket() failure test":
+    check:
+      wrapAsyncSocket2(cint(-1)).isErr()
+      wrapAsyncSocket2(osdefs.INVALID_SOCKET).isErr()
+      wrapAsyncSocket(cint(-1)) == asyncInvalidSocket
+      wrapAsyncSocket(osdefs.INVALID_SOCKET) == asyncInvalidSocket
+
+  asyncTest "[IP] createStreamServer(sock) failure test":
+    when defined(windows):
+      skip()
+    else:
+      let
+        server = createStreamServer(initTAddress("127.0.0.1:0"))
+        res = createAsyncSocket2(Domain.AF_INET, SockType.SOCK_STREAM,
+                                 Protocol.IPPROTO_TCP)
+      check:
+        res.isOk()
+        unregister2(res.get()).isOk()
+      expect(TransportOsError):
+        discard createStreamServer(server.localAddress(), sock = res.get())
+      let server2 = createStreamServer(initTAddress("127.0.0.1:0"),
+                                       sock = res.get())
+      await server2.closeWait()
+      await server.closeWait()
 
   asyncTest "[IP] write() cancellation leaks test":
     const MessageSize = 1234 * 1024

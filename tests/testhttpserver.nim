@@ -528,6 +528,12 @@ suite "HTTP server testing suite":
         body
     let data = await httpClient(address, message)
     let expect = "TEST_OK:key1:value1:key2:value2:key2:value4"
+    let incomplete = body[0 ..< body.rfind("--" & boundary)]
+    discard await httpClient(address,
+      "POST / HTTP/1.0\r\n" &
+      "Content-Length: " & $len(incomplete) & "\r\n" &
+      "Content-Type: multipart/form-data; boundary=" & boundary & "\r\n\r\n" &
+      incomplete)
     await server.stop()
     await server.closeWait()
 
@@ -787,6 +793,7 @@ suite "HTTP server testing suite":
     table1.add("Header1", "value1")
     table1.add("Header2", "value2")
     table1.add("HEADER2", "VALUE3")
+    table1.add("Header3", @[])
     check:
       table1.getList("HeAdEr2") == @["value2", "VALUE3"]
       table1.getString("HeAdEr2") == "value2,VALUE3"
@@ -1038,10 +1045,14 @@ suite "HTTP server testing suite":
       res.join(",")
 
     for vector in Vectors:
-      var table = HttpTable.init()
+      var table1, table2 = HttpTable.init()
       for key, value in queryParams(vector[0], vector[1]):
-        table.add(key, value)
-      check toString(table) == vector[2]
+        table1.add(key, value)
+      for key, values in queryParamLists(vector[0], vector[1]):
+        table2.add(key, values)
+      check:
+        toString(table1) == vector[2]
+        toString(table2) == vector[2]
 
   test "preferredContentType() test":
     const

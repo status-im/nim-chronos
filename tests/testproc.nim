@@ -11,7 +11,7 @@ import ".."/chronos/unittest2/asynctests
 import ".."/chronos/asyncproc
 
 when defined(posix):
-  from ".."/chronos/osdefs import SIGKILL
+  from ".."/chronos/osdefs import SIGKILL, SIGPIPE, kill
 
 when not defined(windows):
   proc getCurrentFD(): int =
@@ -74,6 +74,7 @@ suite "Asynchronous process management test suite":
           res == item
           process.peekExitCode().tryGet() == item
           process.running().tryGet() == false
+          (await process.waitForExit(InfiniteDuration)) == item
       finally:
         await process.closeWait()
 
@@ -183,11 +184,13 @@ suite "Asynchronous process management test suite":
       process = await startProcess(command[0], arguments = @[command[1]],
                                    stdinHandle = AsyncProcess.Pipe,
                                    stdoutHandle = AsyncProcess.Pipe)
+      laterProcess = await startProcess(command[0], arguments = @[command[1]],
+                                        stdinHandle = AsyncProcess.Pipe)
     try:
       await process.stdinStream.tsource.closeWait()
       let
         stdoutFut = process.stdoutStream.read()
-        res = await process.waitForExit(InfiniteDuration)
+        res = await process.waitForExit(10.seconds)
       await allFutures(stdoutFut)
       let stdoutData = stdoutFut.read()
       check:
@@ -195,6 +198,34 @@ suite "Asynchronous process management test suite":
         stdoutData == stdoutExpected
     finally:
       await process.closeWait()
+      discard await laterProcess.killAndWaitForExit(10.seconds)
+      await laterProcess.closeWait()
+
+  asyncTest "Closing STDOUT and STDERR ends the child writing to them":
+    let
+      options = {AsyncProcessOption.EvalCommand}
+      command =
+        when defined(windows):
+          "tests\\testproc.bat"
+        else:
+          "tests/testproc.sh"
+
+    for args in ["bigdata", "bigdata 1>&2"]:
+      let
+        process = await startProcess(command & " " & args, options = options,
+                                     stdoutHandle = AsyncProcess.Pipe,
+                                     stderrHandle = AsyncProcess.Pipe)
+        laterProcess = await startProcess(command, arguments = @["stdin"],
+                                          stdinHandle = AsyncProcess.Pipe)
+      try:
+        await process.stdoutStream.tsource.closeWait()
+        await process.stderrStream.tsource.closeWait()
+        discard await process.waitForExit(InfiniteDuration).wait(10.seconds)
+      finally:
+        discard await process.killAndWaitForExit(10.seconds)
+        await process.closeWait()
+        discard await laterProcess.killAndWaitForExit(10.seconds)
+        await laterProcess.closeWait()
 
   asyncTest "STDOUT and STDERR streams test":
     let options = {AsyncProcessOption.EvalCommand}
@@ -239,6 +270,17 @@ suite "Asynchronous process management test suite":
         res == 0
     finally:
       await process.closeWait()
+
+  asyncTest "ProcessStreamHandle.init(transport) test":
+    let (rfd, wfd) = createAsyncPipe()
+
+    let
+      rtransp = fromPipe(rfd)
+      wtransp = fromPipe(wfd)
+    check:
+      AsyncFD.init(ProcessStreamHandle.init(rtransp)) == rfd
+      AsyncFD.init(ProcessStreamHandle.init(wtransp)) == wfd
+    await allFutures(rtransp.closeWait(), wtransp.closeWait())
 
   asyncTest "Capture big amount of bytes from STDOUT stream test":
     when sizeof(int) == 4:
@@ -300,6 +342,47 @@ suite "Asynchronous process management test suite":
       check res == expect
     finally:
       await process.closeWait()
+
+  asyncTest "waitForExit() with stopped process test":
+    when defined(windows):
+      skip()
+    else:
+      let
+        options = {AsyncProcessOption.EvalCommand}
+        command = "(sleep 4; kill -CONT $$) & sleep 1; kill -STOP $$; exit 3"
+        process = await startProcess(command, options = options)
+      try:
+        let resFut = process.waitForExit(InfiniteDuration)
+        await sleepAsync(2.seconds)
+        check not(resFut.finished())
+        let res = await resFut
+        check res == 3
+      finally:
+        await process.closeWait()
+
+  asyncTest "waitForExit() with reaped process test":
+    let command =
+      when defined(windows):
+        ("tests\\testproc.bat", "timeout10")
+      else:
+        ("tests/testproc.sh", "timeout10")
+    let
+      process1 = await startProcess(command[0], arguments = @[command[1]])
+      process2 = await startProcess(command[0], arguments = @[command[1]])
+    try:
+      let resFut = process2.waitForExit(InfiniteDuration)
+      # No await until both exits were seen by running()
+      check process1.kill().isOk()
+      while process1.running().tryGet():
+        sleep(1)
+      check process2.kill().isOk()
+      while process2.running().tryGet():
+        sleep(1)
+      let res = await resFut.wait(5.seconds)
+      check res == process2.peekExitCode().tryGet()
+    finally:
+      await process1.closeWait()
+      await process2.closeWait()
 
   asyncTest "Child process environment test":
     let command =
@@ -443,6 +526,7 @@ suite "Asynchronous process management test suite":
         ("tests/testproc.sh", "timeout10", 137) # 128 + SIGKILL
     let process = await startProcess(command[0], arguments = @[command[1]])
     try:
+      check process.peekExitCode().tryGet() == -1
       let resFut = process.waitForExit(InfiniteDuration)
       check process.kill().isOk()
       let res = await resFut
@@ -494,6 +578,37 @@ suite "Asynchronous process management test suite":
         let exitCode = await process.killAndWaitForExit(10.seconds)
         check exitCode == command[2]
       finally:
+        await process.closeWait()
+
+  asyncTest "Child process does not inherit blocked signals test":
+    when defined(windows):
+      skip()
+    else:
+      let watching = waitSignal(int(SIGTERM))
+      let process = await startProcess("sleep", arguments = @["30"],
+                                       options = {AsyncProcessOption.UsePath})
+      try:
+        let exitCode = await process.terminateAndWaitForExit(10.seconds)
+        check exitCode == 128 + int(SIGTERM)
+      finally:
+        if process.running().valueOr(false):
+          discard await process.killAndWaitForExit(10.seconds)
+        await process.closeWait()
+        await watching.cancelAndWait()
+
+  asyncTest "Child process does not inherit ignored signals test":
+    when defined(windows):
+      skip()
+    else:
+      let process = await startProcess("sleep", arguments = @["30"],
+                                       options = {AsyncProcessOption.UsePath})
+      try:
+        check kill(cint(process.processId()), cint(SIGPIPE)) == 0
+        let exitCode = await process.waitForExit(10.seconds)
+        check exitCode == 128 + int(SIGPIPE)
+      finally:
+        if process.running().valueOr(false):
+          discard await process.killAndWaitForExit(10.seconds)
         await process.closeWait()
 
   test "File descriptors leaks test":

@@ -232,7 +232,9 @@ suite "Asynchronous sync primitives test suite":
     var fut3 = task3(queue, sum)
     var fut4 = task4(queue, sum)
     await allFutures(fut3, fut4)
-    check sum[] == 0
+    check:
+      sum[] == 0
+      queue.size() == queueSize
 
   test "AsyncQueue() addLast/addFirst/popLast/popFirst test":
     var queue = newAsyncQueue[int](3)
@@ -350,6 +352,15 @@ suite "Asynchronous sync primitives test suite":
     check:
       dataFut2.finished() == true
       dataFut2.read() == @[400, 500]
+
+    let dataFut3 = eventQueue.waitEvents(key)
+    dataFut3.cancelSoon()
+    let dataFut4 = eventQueue.waitEvents(key)
+    eventQueue.emit(600)
+    poll()
+    check:
+      dataFut4.finished() == true
+      dataFut4.read() == @[600]
 
     waitFor eventQueue.closeWait()
 

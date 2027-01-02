@@ -157,8 +157,8 @@ proc close2*(event: SelectEvent): SelectResult[void] =
     ok()
 
 proc init(t: typedesc[EpollEvent], fdi: cint, events: set[Event]): EpollEvent =
-  var res = uint32(EPOLLRDHUP)
-  if Event.Read in events: res = res or uint32(EPOLLIN)
+  var res = 0'u32
+  if Event.Read in events: res = res or uint32(EPOLLIN) or uint32(EPOLLRDHUP)
   if Event.Write in events: res = res or uint32(EPOLLOUT)
   if Event.Oneshot in events: res = res or uint32(EPOLLONESHOT)
   # We need this double conversion of type because otherwise in x64 environment
@@ -568,6 +568,13 @@ proc prepareKey[T](s: Selector[T], event: EpollEvent): Opt[ReadyKey] =
         if pidKey.ident == InvalidIdent:
           # We do not have any handlers with signal's pid.
           return Opt.none(ReadyKey)
+        let flags = WNOHANG or WNOWAIT or WEXITED
+        var sigInfo = SigInfo()
+        let res = handleEintr(osdefs.waitid(P_PID, cast[Id](data.ssi_pid),
+                                            sigInfo, flags))
+        if (res == 0) and (cint(sigInfo.si_pid) == 0):
+          # Process has not exited, only stopped or continued.
+          return Opt.none(ReadyKey)
         rkey.events.incl({Event.Process, Event.Oneshot, Event.Finished})
         rkey.fd = pidKey.ident
         # Mark process descriptor inside fds table as finished.
@@ -610,7 +617,7 @@ proc checkProcesses[T](s: Selector[T]) =
 
   let
     defaultKey = SelectorKey[T](ident: InvalidIdent)
-    flags = WNOHANG or WNOWAIT or WSTOPPED or WEXITED
+    flags = WNOHANG or WNOWAIT or WEXITED
   s.childrenExited = false
   for pid, pidKey in s.processes.pairs():
     var fdKey = s.fds.getOrDefault(int32(pidKey.ident), defaultKey)
@@ -619,7 +626,9 @@ proc checkProcesses[T](s: Selector[T]) =
         var sigInfo = SigInfo()
         let res = handleEintr(osdefs.waitid(P_PID, cast[Id](pid),
                                             sigInfo, flags))
-        if (res == 0) and (cint(sigInfo.si_pid) == cint(pid)):
+        # ECHILD means that the process has been reaped already.
+        if ((res == 0) and (cint(sigInfo.si_pid) == cint(pid))) or
+           ((res == -1) and (osLastError() == oserrno.ECHILD)):
           fdKey.events.incl(Event.Finished)
           let rkey = ReadyKey(fd: pidKey.ident, events: fdKey.events)
           s.pendingEvents.addLast(rkey)
@@ -642,11 +651,13 @@ proc selectInto2*[T](s: Selector[T], timeout: int,
         if maxNewEventsCount > s.queueEvents.len:
           s.queueEvents.setLen(maxNewEventsCount)
 
-        let res = handleEintr(epoll_wait(s.epollFd, addr(s.queueEvents[0]),
-                                         cint(maxNewEventsCount),
-                                         cint(timeout)))
+        let res = epoll_wait(s.epollFd, addr(s.queueEvents[0]),
+                             cint(maxNewEventsCount), cint(timeout))
         if res < 0:
-          return err(osLastError())
+          let errorCode = osLastError()
+          if errorCode == oserrno.EINTR:
+            return ok(0)
+          return err(errorCode)
         res
       else:
         0
@@ -705,18 +716,18 @@ proc close*(event: SelectEvent) {.
 proc registerHandle*[T](s: Selector[T], fd: cint | SocketHandle,
                         events: set[Event], data: T) {.
     raises: [IOSelectorsException].} =
-  let res = registerHandle2(s, fd, events, data)
+  let res = registerHandle2(s, cint(fd), events, data)
   if res.isErr(): raiseIOSelectorsError(res.error())
 
 proc updateHandle*[T](s: Selector[T], fd: cint | SocketHandle,
                       events: set[Event]) {.
     raises: [IOSelectorsException].} =
-  let res = updateHandle2(s, fd, events)
+  let res = updateHandle2(s, cint(fd), events)
   if res.isErr(): raiseIOSelectorsError(res.error())
 
 proc unregister*[T](s: Selector[T], fd: cint | SocketHandle) {.
      raises: [IOSelectorsException].} =
-  let res = unregister2(s, fd)
+  let res = unregister2(s, cint(fd))
   if res.isErr(): raiseIOSelectorsError(res.error())
 
 proc unregister*[T](s: Selector[T], event: SelectEvent) {.
@@ -744,7 +755,8 @@ proc selectInto*[T](s: Selector[T], timeout: int,
   if res.isErr(): raiseIOSelectorsError(res.error())
   res.get()
 
-proc select*[T](s: Selector[T], timeout: int): seq[ReadyKey] =
+proc select*[T](s: Selector[T], timeout: int): seq[ReadyKey] {.
+     raises: [IOSelectorsException].} =
   let res = select2(s, timeout)
   if res.isErr(): raiseIOSelectorsError(res.error())
   res.get()

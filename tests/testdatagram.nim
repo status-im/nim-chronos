@@ -38,6 +38,15 @@ suite "Datagram Transport test suite":
     DatagramSocketType {.pure.} = enum
       Bound, Unbound
 
+    UserDataObj = object
+    UserData = ref UserDataObj
+
+  when defined(gcDestructors):
+    var destroyed: int
+
+    proc `=destroy`(v: var UserDataObj) =
+      inc destroyed
+
   proc client1(transp: DatagramTransport,
                raddr: TransportAddress): Future[void] {.async: (raises: []).} =
     try:
@@ -220,13 +229,17 @@ suite "Datagram Transport test suite":
                     raddr: TransportAddress): Future[void] {.
        async: (raises: []).} =
       discard
-    var dgram = newDatagramTransport(clientMark, local = ta)
+    var udata = UserData()
+    var dgram = newDatagramTransport(clientMark, udata = udata, local = ta)
+    udata = nil
     dgram.close()
     try:
       await wait(dgram.join(), 1.seconds)
       check true
     except CatchableError:
       discard
+    when defined(gcDestructors):
+      check destroyed == 1
 
   asyncTest m1:
     ## sendTo(pointer) test
@@ -911,6 +924,31 @@ suite "Datagram Transport test suite":
           (await performAutoAddressTest(Port(30231), AddressFamily.IPv4)) ==
             true
 
+  asyncTest "[IP] newDatagramTransport(sock) failure test":
+    when defined(windows):
+      skip()
+    else:
+      proc clientMark(transp: DatagramTransport,
+                      raddr: TransportAddress): Future[void] {.
+          async: (raises: []).} =
+        discard
+      let
+        dgram = newDatagramTransport(clientMark,
+                                     local = initTAddress("127.0.0.1:0"))
+        res = createAsyncSocket2(Domain.AF_INET, SockType.SOCK_DGRAM,
+                                 Protocol.IPPROTO_UDP)
+      check:
+        res.isOk()
+        unregister2(res.get()).isOk()
+      expect(TransportOsError):
+        discard newDatagramTransport(clientMark, local = dgram.localAddress(),
+                                     sock = res.get())
+      let dgram2 = newDatagramTransport(clientMark,
+                                        local = initTAddress("127.0.0.1:0"),
+                                        sock = res.get())
+      await dgram2.closeWait()
+      await dgram.closeWait()
+
   asyncTest "[IP] 0-size UDP datagram size test":
     var
       pcheck1 = true
@@ -997,6 +1035,27 @@ suite "Datagram Transport test suite":
       pcheck2
       counterM == 100
       counter1 == 100
+
+  asyncTest "[IP] Datagram larger than buffer test":
+    let event = newAsyncEvent()
+    proc client(
+        transp: DatagramTransport,
+        raddr: TransportAddress
+    ): Future[void] {.async: (raises: []).} =
+      event.fire()
+
+    let
+      ta = initTAddress("127.0.0.1:0")
+      dgram1 = newDatagramTransport(client, local = ta)
+      dgram2 = newDatagramTransport(client, local = ta, bufSize = 16)
+      lta2 = dgram2.localAddress()
+    await dgram1.sendTo(lta2, newSeq[byte](32))
+    check await event.wait().withTimeout(1.seconds)
+    event.clear()
+    await dgram1.sendTo(lta2, @[byte 1])
+    check await event.wait().withTimeout(1.seconds)
+
+    await allFutures(dgram1.closeWait(), dgram2.closeWait())
 
   proc performAutoAddressTest2(
     address1: Opt[IpAddress],
@@ -1153,6 +1212,52 @@ suite "Datagram Transport test suite":
     check res == i
     when not defined(windows):
       check i == 0
+
+  asyncTest "[IP] sendTo() failure does not affect queued sends test":
+    proc client(
+        transp: DatagramTransport,
+        raddr: TransportAddress
+    ): Future[void] {.async: (raises: []).} =
+      discard
+
+    let
+      ta = initTAddress("127.0.0.1:0")
+      dgram1 = newDatagramTransport(client, local = ta)
+      dgram2 = newDatagramTransport(client, local = ta)
+      lta2 = dgram2.localAddress()
+      fut1 = dgram1.sendTo(lta2, newSeq[byte](70000))  # Too large for UDP
+      fut2 = dgram1.sendTo(lta2, @[byte 2])
+    expect TransportOsError:
+      await fut1
+    let fut3 = dgram1.sendTo(lta2, @[byte 3])
+    check not(fut2.finished())
+    await allFutures(fut2, fut3)
+    check:
+      fut2.completed()
+      fut3.completed()
+
+    await allFutures(dgram1.closeWait(), dgram2.closeWait())
+
+  asyncTest "[IP] sendTo() queue notification on close() test":
+    proc client(
+        transp: DatagramTransport,
+        raddr: TransportAddress
+    ): Future[void] {.async: (raises: []).} =
+      discard
+
+    let
+      ta = initTAddress("127.0.0.1:0")
+      dgram1 = newDatagramTransport(client, local = ta)
+      dgram2 = newDatagramTransport(client, local = ta)
+      lta2 = dgram2.localAddress()
+      fut1 = dgram1.sendTo(lta2, @[byte 1])
+      fut2 = dgram1.sendTo(lta2, @[byte 2])
+    await dgram1.closeWait()
+    check:
+      await allFutures(fut1, fut2).withTimeout(1.seconds)
+      fut2.failed() and (fut2.error of TransportUseClosedError)
+
+    await dgram2.closeWait()
 
   for socketType in DatagramSocketType:
     for portNumber in [Port(0), Port(30231)]:

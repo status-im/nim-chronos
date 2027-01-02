@@ -91,7 +91,7 @@ elif (defined(linux) or defined(android)) and not(defined(emscripten)):
       -1
 
 elif defined(freebsd) or defined(openbsd) or defined(netbsd) or
-     defined(dragonflybsd):
+     defined(dragonfly) or defined(dragonflybsd):
   import oserrno
   type
     Moff* {.importc: "off_t", header: "<sys/types.h>".} = int64

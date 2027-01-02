@@ -34,6 +34,8 @@ type
     cmpop: BoundCmp
     bstate: int
       # the number of boundary bytes that been matched so far
+    bflush: int
+      # the number of them that are data and still have to be handed out
 
   BoundedStreamWriter* = ref object of AsyncStreamWriter
     boundSize: uint64
@@ -57,7 +59,11 @@ template newBoundedStreamOverflowError(): ref BoundedStreamOverflowError =
   newException(BoundedStreamOverflowError, "Stream boundary exceeded")
 
 func numRemainingBytes(rstream: BoundedStreamReader): int =
-  int(min(rstream.boundSize.get() - rstream.offset, uint64(high(int))))
+  let
+    numRemaining = rstream.boundSize.get() - rstream.offset
+    numBuffered =
+      if isNil(rstream.buffer): 0'u64 else: uint64(len(rstream.buffer.backend))
+  int(min(numRemaining + numBuffered, uint64(high(int))))
 
 proc readUntilBoundary(
     rstream: BoundedStreamReader, pbytes: pointer, nbytes: int
@@ -68,13 +74,24 @@ proc readUntilBoundary(
   var k = 0
   var pbuffer = cast[ptr UncheckedArray[byte]](pbytes)
 
+  template flush() =
+    while rstream.bflush > 0 and k < nbytes:
+      pbuffer[k] = rstream.boundary[rstream.bstate - rstream.bflush]
+      inc(k)
+      dec(rstream.bflush)
+    if rstream.bflush == 0:
+      rstream.bstate = 0
+
+  if rstream.bflush > 0:
+    flush()
+    return k
+
   proc predicateSep(data: openArray[byte]): tuple[consumed: int, done: bool] =
     if len(data) == 0:
       if rstream.bstate < rstream.boundary.len:
-        for c in rstream.boundary.toOpenArray(0, rstream.bstate - 1):
-          # Since we didn't match a full separator ..
-          pbuffer[k] = c
-          inc(k)
+        # Since we didn't match a full separator ..
+        rstream.bflush = rstream.bstate
+        flush()
       (0, true)
     else:
       var index = 0
@@ -82,21 +99,21 @@ proc readUntilBoundary(
         let ch = data[index]
         inc(index)
 
+        if rstream.bstate > 0 and rstream.boundary[rstream.bstate] != ch:
+          # The partial match is data, `ch` may start the boundary again
+          rstream.bflush = rstream.bstate
+          flush()
+          if k >= nbytes:
+            return (index - 1, true)
+
         if rstream.boundary[rstream.bstate] == ch:
           inc(rstream.bstate)
           if k + rstream.bstate == nbytes:
             return (index, k > 0 or rstream.bstate == len(rstream.boundary))
 
           if rstream.bstate == len(rstream.boundary):
-            if k == 0:
-              rstream.bstate = 0
             return (index, true)
         else:
-          for c in rstream.boundary.toOpenArray(0, rstream.bstate - 1):
-            pbuffer[k] = c
-            inc(k)
-          rstream.bstate = 0
-
           pbuffer[k] = ch
           inc(k)
 

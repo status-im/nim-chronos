@@ -95,52 +95,34 @@ when not(defined(windows)):
       else:
         false
 
-  func toTimeval(a: Duration): Timeval =
-    ## Convert Duration ``a`` to ``Timeval`` object.
-    let nanos = a.nanoseconds
-    let m = nanos mod Second.nanoseconds()
-    Timeval(
-      tv_sec: Time(nanos div Second.nanoseconds()),
-      tv_usec: Suseconds(m div Microsecond.nanoseconds())
-    )
-
   proc waitReady(fd: cint, kind: WaitKind,
                  timeout: Duration): Result[bool, OSErrorCode] =
-    var
-      tv: Timeval
-      fdset =
-        block:
-          var res: TFdSet
-          FD_ZERO(res)
-          FD_SET(SocketHandle(fd), res)
-          res
+    let start = Moment.now()
+    var pollfd =
+      case kind
+      of WaitKind.Read: TPollfd(fd: fd, events: POLLIN)
+      of WaitKind.Write: TPollfd(fd: fd, events: POLLOUT)
+    while true:
+      let
+        remaining = timeout - (Moment.now() - start)
+        res = osdefs.poll(addr pollfd, Tnfds(1), remaining.getAsyncTimestamp())
+      if res > 0:
+        return ok(true)
+      if res < 0:
+        let errorCode = osLastError()
+        if errorCode != EINTR:
+          return err(errorCode)
+      if remaining.isZero():
+        return ok(false)
 
-    let
-      ptv =
-        if not(timeout.isInfinite()):
-          tv = timeout.toTimeval()
-          addr tv
-        else:
-          nil
-      nfd = cint(fd) + 1
-      res =
-        case kind
-        of WaitKind.Read:
-          handleEintr(select(nfd, addr fdset, nil, nil, ptv))
-        of WaitKind.Write:
-          handleEintr(select(nfd, nil, addr fdset, nil, ptv))
-
-    if res > 0:
-      ok(true)
-    elif res == 0:
-      ok(false)
-    else:
-      err(osLastError())
-
-  proc safeUnregisterAndCloseFd(fd: AsyncFD): Result[void, OSErrorCode] =
+  proc safeUnregister(fd: AsyncFD): Result[void, OSErrorCode] =
     let loop = getThreadDispatcher()
     if loop.contains(fd):
       ? unregister2(fd)
+    ok()
+
+  proc safeUnregisterAndCloseFd(fd: AsyncFD): Result[void, OSErrorCode] =
+    ? safeUnregister(fd)
     if closeFd(cint(fd)) != 0:
       err(osLastError())
     else:
@@ -393,13 +375,13 @@ else:
           # pending and so some other consumer reading eventfd or pipe end, in
           # this case we going to ignore error and wait for another event.
           if errorCode != EAGAIN:
-            discard removeReader2(AsyncFD(eventFd))
+            discard safeUnregister(AsyncFD(eventFd))
             retFuture.fail(newException(AsyncError, osErrorMsg(errorCode)))
         elif res != sizeof(data):
-          discard removeReader2(AsyncFD(eventFd))
+          discard safeUnregister(AsyncFD(eventFd))
           retFuture.fail(newException(AsyncError, osErrorMsg(EINVAL)))
         else:
-          let eres = removeReader2(AsyncFD(eventFd))
+          let eres = safeUnregister(AsyncFD(eventFd))
           if eres.isErr():
             retFuture.fail(newException(AsyncError, osErrorMsg(eres.error)))
           else:
@@ -408,7 +390,7 @@ else:
     proc cancellation(udata: pointer) {.gcsafe, raises: [].} =
       if not(retFuture.finished()):
         # Future is already cancelled so we ignore errors.
-        discard removeReader2(AsyncFD(eventFd))
+        discard safeUnregister(AsyncFD(eventFd))
 
     let loop = getThreadDispatcher()
     if not(loop.contains(AsyncFD(eventFd))):
@@ -418,6 +400,7 @@ else:
         return retFuture
     let res = addReader2(AsyncFD(eventFd), continuation)
     if res.isErr():
+      discard safeUnregister(AsyncFD(eventFd))
       retFuture.fail(newException(AsyncError, osErrorMsg(res.error)))
       return retFuture
     retFuture.cancelCallback = cancellation

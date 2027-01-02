@@ -145,6 +145,8 @@ when chronosFutureTracking:
     if future == futureList.head: futureList.head = future.next
     if not(isNil(future.next)): future.next.internalPrev = future.prev
     if not(isNil(future.prev)): future.prev.internalNext = future.next
+    future.internalNext = nil
+    future.internalPrev = nil
     futureList.count.dec()
 
   proc scheduleDestructor(future: FutureBase) {.inline.} =
@@ -1252,6 +1254,7 @@ when (chronosEventEngine in ["epoll", "kqueue"]) or defined(windows):
         let res = addSignal2(signal, continuation)
         if res.isErr():
           retFuture.fail(getSignalException(res.error()))
+          return retFuture
         Opt.some(res.get())
 
     retFuture.cancelCallback = cancellation

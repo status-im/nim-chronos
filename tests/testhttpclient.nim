@@ -12,6 +12,9 @@ import ".."/chronos,
 import ".."/chronos/config
 import stew/[byteutils, base10]
 
+when (NimMajor, NimMinor) >= (2, 0): # examples won't build with older Nim
+  from ".."/examples/http_client/chapter5 {.all.} import nil
+
 {.used.}
 
 # To create self-signed certificate and key you can use openssl
@@ -1591,6 +1594,40 @@ suite "HTTP client testing suite":
 
     await serverFut.cancelAndWait()
     await targetServer.closeWait()
+
+  asyncTest "HTTP client tutorial test":
+    when (NimMajor, NimMinor) < (2, 0):
+      skip()
+    else:
+      let
+        server =
+          createStreamServer(initTAddress("127.0.0.1:0"), flags = {ServerFlags.ReuseAddr})
+        address = server.localAddress().getAddress()
+
+      proc serve() {.async: (raises: [CancelledError, TransportError]).} =
+        let conn = await server.accept()
+        try:
+          var buf = newString(4096)
+          discard await conn.readUntil(addr buf[0], buf.len, stringToBytes("\r\n\r\n"))
+          discard await conn.write("HTTP/1.1 200 OK\r\n\r\nnot a web page")
+          await conn.shutdownWait()
+          discard await conn.read()
+        finally:
+          await conn.closeWait()
+
+      let
+        serverFut = serve()
+        session = HttpSessionRef.new()
+        request = HttpClientRequestRef.new(session, address)
+        response = await request.send()
+        reader = response.getBodyReader()
+      check await(chapter5.findMarker(reader)) == false
+      await reader.closeWait()
+      await response.closeWait()
+      await request.closeWait()
+      await session.closeWait()
+      await serverFut
+      await server.closeWait()
 
   asyncTest "HttpClientRequestRef.new from URL string":
     let session = HttpSessionRef.new()

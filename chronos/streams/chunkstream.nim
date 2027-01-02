@@ -19,11 +19,13 @@ export asyncloop, asyncstream, stream, timer, common, results
 const
   ChunkBufferSize = chronosStreamDefaultBufferSize
   MaxChunkHeaderSize = 64
+  MaxChunkTrailerSize = 8192
   ChunkHeaderValueSize = 8
     # This is limit for chunk size to 8 hexadecimal digits, so maximum
     # chunk size for this implementation become:
     # 2^32 == FFFF_FFFF'u32 == 4,294,967,295 bytes.
   CRLF = @[byte(0x0D), byte(0x0A)]
+  TrailerMark = CRLF & CRLF
 
 type
   ChunkedStreamReader* = ref object of AsyncStreamReader
@@ -58,6 +60,8 @@ proc hexValue*(c: byte): int =
 proc getChunkSize(buffer: openArray[byte]): Result[uint64, cstring] =
   # We using `uint64` representation, but allow only 2^32 chunk size,
   # ChunkHeaderValueSize.
+  if len(buffer) == 0 or hexValue(buffer[0]) < 0:
+    return err("Incorrect chunk size encoding")
   var res = 0'u64
   for i in 0 ..< min(len(buffer), ChunkHeaderValueSize + 1):
     let value = hexValue(buffer[i])
@@ -115,6 +119,56 @@ proc readCrlf(
   except AsyncStreamIncompleteError:
     err("Missing end-of-chunk marker")
 
+# TODO(#814): Validate trailer fields before accepting the terminator.
+# The predicate below only scans for CRLF CRLF, so malformed trailer lines
+# (e.g. `GET /next HTTP/1.1`, `Bad : value`) are accepted, and a missing
+# final empty line can consume a pipelined request and still report the
+# body complete. Validate field names, values, and line endings instead.
+# See https://github.com/status-im/nim-chronos/pull/814#discussion_r5086299798
+#
+# TODO(#814): Expose trailer fields to the caller. This proc currently
+# discards the trailer bytes it consumes. Parse the fields and surface
+# them, e.g. via `ChunkedStreamReader` and through the HTTP client/server,
+# instead of only accepting (and dropping) a well-formed terminator.
+#
+# TODO(#814): Drain buffered bytes before unbuffered source reads after
+# `readMessage`. For a TLS source, records split as `0\r\n` followed by
+# `\r\nNEXT` leave `NEXT` in the buffer populated by `readMessage`, while
+# the source's `read()`/`consume()` bypass that buffer, so a later call
+# can omit those bytes or wait for more data. Drain the buffer first and
+# add a TLS regression test for this record split.
+# See https://github.com/status-im/nim-chronos/pull/814#discussion_r5086299860
+proc readTrailer(
+    rstream: ChunkedStreamReader
+): Future[Result[void, cstring]] {.
+    async: (raises: [CancelledError, AsyncStreamError])
+.} =
+  var
+    size = 0
+    state = len(CRLF)  # CRLF of the last chunk header
+
+  proc predicate(data: openArray[byte]): tuple[consumed: int, done: bool] =
+    for i, ch in data:
+      inc(size)
+      if ch == TrailerMark[state]:
+        inc(state)
+      elif ch == TrailerMark[0]:
+        state = 1
+      else:
+        state = 0
+      if state >= len(TrailerMark) or size >= MaxChunkTrailerSize:
+        return (i + 1, true)
+    (len(data), len(data) == 0)
+
+  await rstream.rsource.readMessage(predicate)
+
+  if state == len(TrailerMark):
+    ok()
+  elif size == MaxChunkTrailerSize:
+    err("Chunk trailer exceeds maximum size")
+  else:
+    err("Missing end-of-chunk marker")
+
 proc readHeader(
     rstream: ChunkedStreamReader
 ): Future[Result[uint64, cstring]] {.
@@ -138,8 +192,8 @@ proc readHeader(
     chunkSize = ?getChunkSize(buffer.toOpenArray(0, res - len(CRLF) - 1))
 
   if chunkSize == 0'u64:
-    # Reading trailing line for last chunk
-    ?(await rstream.readCrlf())
+    # Reading trailer fields and trailing line for last chunk
+    ?(await rstream.readTrailer())
     rstream.endOfChunk = false
   ok chunkSize
 
@@ -222,6 +276,7 @@ proc write(
 ) {.async: (raises: [CancelledError, AsyncStreamError]).} =
   await wstream.lock.acquire() # Avoid interleaving writes
   if nbytes == 0: # avoid sending zero-length chunk, aka "end-of-transfer"
+    wstream.lock.release2()
     return
 
   try:

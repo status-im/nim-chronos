@@ -496,7 +496,7 @@ proc readMessage*(rstream: AsyncStreamReader, pred: ReadMessagePredicate) {.
   ## ``predicate`` callback must copy all the data from ``data`` array and
   ## return number of bytes it is going to consume.
   ## ``predicate`` callback will receive (zero-length) openArray, if stream
-  ## is at EOF.
+  ## is at EOF. readMessage() then stops regardless of the completion flag.
   doAssert(not(isNil(pred)), "`predicate` callback should not be `nil`")
   checkStreamClosed(rstream, void)
 
@@ -901,7 +901,7 @@ proc init(
     readLoop:
       if len(rstream.buffer.backend) == 0:
         if rstream.atEof():
-          pred([])
+          (pred([]).consumed, true)
         else:
           # Case, when transport's buffer is not yet filled with data.
           (0, false)
@@ -1503,7 +1503,7 @@ proc initSimpleVtbl*(
       res = newSeqUninit[byte](min(n, 64 * 1024))
       total = 0
     while total < n:
-      let b = await readOnceImplWrapper(rstream, addr res[total], res.len - total)
+      let b = await readOnce(rstream, addr res[total], res.len - total)
       if b == 0:
         break
 
@@ -1529,7 +1529,7 @@ proc initSimpleVtbl*(
       n = if n <= 0: int.high else: n
       res: int
     while res < n:
-      let b = await readOnceImplWrapper(rstream, addr tmp[0], min(tmp.len, n - res))
+      let b = await readOnce(rstream, addr tmp[0], min(tmp.len, n - res))
       if b == 0:
         break
 

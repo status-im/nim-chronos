@@ -21,7 +21,6 @@
 {.push raises: [].}
 
 import stew/ptrops
-import std/sequtils
 import
   bearssl/[brssl, ec, errors, pem, rsa, ssl, x509],
   bearssl/certs/cacert
@@ -108,11 +107,14 @@ type
     trustAnchors: TrustAnchorStore
     clientCertificate: TLSCertificate
     clientPrivateKey: TLSPrivateKey
+    serverCertificate: TLSCertificate
+    serverPrivateKey: TLSPrivateKey
+    sessionCache: TLSSessionCache
     alpnProtos: seq[string]
     alpnProtosC: seq[cstring]
     readFut: Future[int].Raising([CancelledError, AsyncStreamError])
     writeFut: Future[void].Raising([CancelledError, AsyncStreamError])
-    wlength: uint
+    wlength: csize_t
     error: ref AsyncStreamError
 
   SomeTLSStreamType* = TLSStreamReader|TLSStreamWriter|TLSAsyncStream
@@ -276,7 +278,7 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
           await cancelAndWait(move(rws.writeFut))
         break
 
-      sslEngineRecvrecAck(engine[], uint(fut.value))
+      sslEngineRecvrecAck(engine[], csize_t(fut.value))
       continue # re-read state / last error
 
     if ((state and target) == target):
@@ -290,13 +292,16 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
       if rws.eof: # We've already read EOF from the underlying stream
         break
 
-      var length = 0'u
+      var length: csize_t = 0
       var buf = sslEngineRecvrecBuf(engine[], length)
       rws.readFut = rws.rsource.readOnce(buf, int(length))
 
     if (state and SSL_SENDREC) == SSL_SENDREC and rws.writeFut.isNil:
       var buf = sslEngineSendrecBuf(engine[], rws.wlength)
       rws.writeFut = rws.wsource.write(buf, int(rws.wlength))
+
+    if rws.readFut.isNil and rws.writeFut.isNil:
+      rws.setErrorAndRaise(newTLSStreamProtocolError(cint(ERR_UNEXPECTED)))
 
     let readWriteDone =
       if not(rws.readFut.isNil):
@@ -305,7 +310,6 @@ proc runUntil(rws: TLSAsyncStream, target: cuint): Future[void] {.
         else:
           race(FutureBase(rws.readFut)) # await without reading the underlying future outcome
       else:
-        doAssert not(rws.writeFut.isNil), "We must have created at least one future above"
         race(FutureBase(rws.writeFut)) # await without reading the underlying future outcome
     try:
       discard await readWriteDone
@@ -342,9 +346,9 @@ proc readOnce(
     if (state and SSL_RECVAPP) == SSL_RECVAPP:
       # Unencrypted data is available from the engine - copy as much as possible
       # to the user buffer
-      var length = 0'u
+      var length: csize_t = 0
       var buf = sslEngineRecvappBuf(engine[], length)
-      let n = min(nbytes.uint, length)
+      let n = min(nbytes, length.int).csize_t
       copyMem(pbytes, buf, n)
       sslEngineRecvappAck(engine[], n)
       return n.int
@@ -384,12 +388,12 @@ proc write(
 
     if (state and SSL_SENDAPP) == SSL_SENDAPP:
       # Application data can be queued for encryption
-      var length = 0'u
+      var length: csize_t = 0
       var buf = sslEngineSendappBuf(engine[], length)
       let toWrite = min(int(length), nbytes - offset)
       copyMem(buf, pbytes.offset(offset), toWrite)
       offset += toWrite
-      sslEngineSendappAck(engine[], uint(toWrite))
+      sslEngineSendappAck(engine[], csize_t(toWrite))
 
       if offset == nbytes:
         # Flushing is necessary for writes that only partially fill an SSL
@@ -519,7 +523,7 @@ proc newTLSClientAsyncStream*(
   let size = max(SSL_BUFSIZE_BIDI, bufferSize)
   res.sbuffer = newSeq[byte](size)
   sslEngineSetBuffer(res.ccontext.eng, addr res.sbuffer[0],
-                     uint(len(res.sbuffer)), 1)
+                     csize_t(len(res.sbuffer)), 1)
   sslEngineSetVersions(res.ccontext.eng, uint16(minVersion),
                        uint16(maxVersion))
 
@@ -555,7 +559,8 @@ proc newTLSClientAsyncStream*(
 
   if alpnProtocols.len > 0:
     res.alpnProtos = @alpnProtocols
-    res.alpnProtosC = res.alpnProtos.mapIt(cstring(it))
+    for i in 0 ..< res.alpnProtos.len:
+      res.alpnProtosC.add(cstring(res.alpnProtos[i]))
 
     sslEngineSetProtocolNames(res.ccontext.eng, addr res.alpnProtosC[0],
                               uint(res.alpnProtosC.len))
@@ -626,6 +631,8 @@ proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
   )
   res.reader = reader
   res.writer = writer
+  res.serverCertificate = certificate
+  res.serverPrivateKey = privateKey
 
   if privateKey.kind == TLSKeyType.EC:
     let algo = getSignerAlgo(certificate.certs[0])
@@ -641,11 +648,12 @@ proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
   let size = max(SSL_BUFSIZE_BIDI, bufferSize)
   res.sbuffer = newSeq[byte](size)
   sslEngineSetBuffer(res.scontext.eng, addr res.sbuffer[0],
-                     uint(len(res.sbuffer)), 1)
+                     csize_t(len(res.sbuffer)), 1)
   sslEngineSetVersions(res.scontext.eng, uint16(minVersion),
                        uint16(maxVersion))
 
   if not isNil(cache):
+    res.sessionCache = cache
     sslServerSetCache(
       res.scontext, SslSessionCacheClassPointerConst(addr cache.context.vtable))
 
@@ -660,7 +668,8 @@ proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
 
   if alpnProtocols.len > 0:
     res.alpnProtos = @alpnProtocols
-    res.alpnProtosC = res.alpnProtos.mapIt(cstring(it))
+    for i in 0 ..< res.alpnProtos.len:
+      res.alpnProtosC.add(cstring(res.alpnProtos[i]))
 
     sslEngineSetProtocolNames(res.scontext.eng, addr res.alpnProtosC[0],
                               uint(res.alpnProtosC.len))
@@ -836,33 +845,8 @@ proc init*(tt: typedesc[TLSSessionCache],
   ## One cached item is near 100 bytes size.
   let rsize = min(size, 4096)
   var res = TLSSessionCache(storage: newSeq[byte](rsize))
-  sslSessionCacheLruInit(addr res.context, addr res.storage[0], rsize)
+  sslSessionCacheLruInit(res.context, addr res.storage[0], rsize)
   res
-
-proc handshake*(rws: SomeTLSStreamType): Future[void] {.
-     async: (raw: true, raises: [CancelledError, AsyncStreamError]).} =
-  ## Wait until initial TLS handshake will be successfully performed.
-  let retFuture = Future[void].Raising([CancelledError, AsyncStreamError])
-                    .init("tlsstream.handshake")
-  when rws is TLSStreamReader:
-    if rws.handshaked:
-      retFuture.complete()
-    else:
-      rws.handshakeFut = retFuture
-      rws.stream.writer.handshakeFut = retFuture
-  elif rws is TLSStreamWriter:
-    if rws.handshaked:
-      retFuture.complete()
-    else:
-      rws.handshakeFut = retFuture
-      rws.stream.reader.handshakeFut = retFuture
-  elif rws is TLSAsyncStream:
-    if rws.reader.handshaked:
-      retFuture.complete()
-    else:
-      rws.reader.handshakeFut = retFuture
-      rws.writer.handshakeFut = retFuture
-  retFuture
 
 proc getSelectedAlpnProtocol*(stream: TLSAsyncStream): string =
   ## Returns the application protocol selected during the TLS handshake

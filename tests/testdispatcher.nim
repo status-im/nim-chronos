@@ -7,7 +7,7 @@
 #              MIT license (LICENSE-MIT)
 import std/atomics
 import unittest2
-import ../chronos
+import ../chronos, ../chronos/threadsync
 
 {.used.}
 
@@ -35,6 +35,13 @@ type
     defectRaised: bool
 
   RegisteredResultPtr = ptr RegisteredResult
+
+  SignalResult = object
+    signal: ThreadSignalPtr
+    received: bool
+    closedCleanly: bool
+
+  SignalResultPtr = ptr SignalResult
 
   DrainResult = object
     handle: DispatcherHandle
@@ -104,6 +111,17 @@ proc registeredThread(retval: RegisteredResultPtr) {.thread, nimcall.} =
   except Defect:
     retval[].defectRaised = true
 
+proc signalThread(retval: SignalResultPtr) {.thread, nimcall.} =
+  try:
+    waitFor retval[].signal.wait().wait(1.seconds)
+    retval[].received = true
+  except AsyncTimeoutError:
+    retval[].received = false
+
+  # The signal belongs to the main thread, so this thread leaves it open
+  # and only closes its own dispatcher before it ends.
+  retval[].closedCleanly = closedCleanly()
+
 proc drainCallback(udata: pointer) {.nimcall, gcsafe, raises: [].} =
   # Never runs: the dispatcher it was queued on is closed before it is polled.
   cast[DrainResultPtr](udata)[].callbackRan = true
@@ -155,6 +173,22 @@ suite "Dispatcher test suite":
     joinThreads(thread)
 
     check retval.defectRaised == true
+
+  test "closeThreadDispatcher() after waiting for another thread's signal":
+    for fired in [true, false]:
+      var
+        retval = SignalResult(signal: ThreadSignalPtr.new().tryGet())
+        thread: Thread[SignalResultPtr]
+
+      if fired:
+        check retval.signal.fireSync().isOk()
+      createThread(thread, signalThread, addr retval)
+      joinThreads(thread)
+
+      check:
+        retval.received == fired
+        retval.closedCleanly == true
+        retval.signal.close().isOk()
 
   test "closeThreadDispatcher() drains cross-thread callbacks":
     var

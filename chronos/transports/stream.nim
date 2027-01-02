@@ -246,8 +246,6 @@ proc clean(server: StreamServer) {.inline.} =
   if not(server.loopFuture.finished()):
     untrackCounter(StreamServerTrackerName)
     server.loopFuture.complete()
-    if not(isNil(server.udata)) and (GCUserData in server.flags):
-      GC_unref(cast[ref int](server.udata))
     GC_unref(server)
 
 proc clean(transp: StreamTransport) {.inline.} =
@@ -325,16 +323,15 @@ when defined(windows):
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      # This conversion to `int` safe, because its impossible
-                      # to call write() with size bigger than `int`.
-                      vector.writer.complete(int(transp.wwsabuf.len))
+                      vector.writer.complete(vector.size)
                 else:
+                  vector.size += int(bytesCount)
                   if uint(bytesCount) < getFileSize(vector):
                     vector.shiftVectorFile(bytesCount)
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      vector.writer.complete(int(getFileSize(vector)))
+                      vector.writer.complete(vector.size)
               elif transp.kind == TransportKind.Pipe:
                 if vector.kind == VectorKind.DataBuffer:
                   if bytesCount < transp.wwsabuf.len:
@@ -342,9 +339,7 @@ when defined(windows):
                     transp.queue.addFirst(vector)
                   else:
                     if not(vector.writer.finished()):
-                      # This conversion to `int` safe, because its impossible
-                      # to call write() with size bigger than `int`.
-                      vector.writer.complete(int(transp.wwsabuf.len))
+                      vector.writer.complete(vector.size)
           of ERROR_OPERATION_ABORTED:
             # CancelIO() interrupt
             if not(transp.closed()):
@@ -822,9 +817,8 @@ when defined(windows):
       # For some reason Nim compiler does not detect `pipeHandle` usage in
       # pipeContinuation() procedure, so we marking it as {.used.} here.
       var pipeHandle {.used.} = INVALID_HANDLE_VALUE
-      var pipeContinuation: proc (udata: pointer) {.gcsafe, raises: [].}
 
-      pipeContinuation = proc (udata: pointer) {.gcsafe, raises: [].} =
+      proc pipeContinuation(udata: pointer) {.gcsafe, raises: [].} =
         # Continue only if `retFuture` is not cancelled.
         if not(retFuture.finished()):
           let
@@ -1167,12 +1161,10 @@ when defined(windows):
           # CancelIO() interrupt or close.
           server.asock.closeSocket()
           retFuture.fail(getServerUseClosedError())
-          server.clean()
         of WSAENETDOWN, WSAENETRESET, WSAECONNABORTED, WSAECONNRESET,
            WSAETIMEDOUT, ERROR_NETNAME_DELETED:
           server.asock.closeSocket()
           retFuture.fail(getConnectionAbortedError(ovl.data.errCode))
-          server.clean()
         else:
           server.asock.closeSocket()
           retFuture.fail(getTransportOsError(ovl.data.errCode))
@@ -1187,8 +1179,8 @@ when defined(windows):
         # `retFuture` could become finished in 2 cases:
         # 1. OS sends IOCP notification about failure, but we already failed
         #    `retFuture` with proper error.
-        # 2. `accept()` call has been cancelled. Cancellation callback closed
-        #    accepting socket, so OS sends IOCP notification with an
+        # 2. `accept()` call has been cancelled. Cancellation callback cancelled
+        #    the pending operation, so OS sends IOCP notification with an
         #    `ERROR_OPERATION_ABORTED` error.
         return
 
@@ -1227,7 +1219,6 @@ when defined(windows):
         of ERROR_OPERATION_ABORTED, ERROR_PIPE_NOT_CONNECTED:
           # CancelIO() interrupt or close call.
           retFuture.fail(getServerUseClosedError())
-          server.clean()
         else:
           discard closeHandle(HANDLE(server.sock))
           server.sock = server.createAcceptPipe().valueOr:
@@ -1240,7 +1231,9 @@ when defined(windows):
     proc cancellationPipe(udata: pointer) {.gcsafe.} =
       if server.apending:
         server.apending = false
-      server.sock.closeHandle()
+      if server.status != ServerStatus.Closed:
+        discard cancelIoEx(HANDLE(server.sock),
+                           cast[POVERLAPPED](addr server.aovl))
 
     if server.local.family in {AddressFamily.IPv4, AddressFamily.IPv6}:
       # TCP Sockets part
@@ -1422,7 +1415,7 @@ else:
         vector.size += nbytes
 
         if res >= 0:
-          if cast[int](vector.buf) == nbytes:
+          if cast[int](vector.buf) == nbytes or nbytes == 0:
             if not(vector.writer.finished()):
               vector.writer.complete(vector.size)
           else:
@@ -1839,7 +1832,7 @@ else:
                 trackCounter(StreamTransportTrackerName)
                 retFuture.complete(ntransp)
               else:
-                discard closeFd(cint(sock))
+                discard unregisterAndCloseFd(sock)
                 let errorMsg = osErrorMsg(res.error())
                 retFuture.fail(getConnectionAbortedError(errorMsg))
             else:
@@ -2099,8 +2092,6 @@ proc createStreamServer*(host: TransportAddress,
         else:
           setDescriptorFlags(cint(sock), true, true).isOkOr:
             raiseTransportOsError(error)
-          register2(sock).isOkOr:
-            raiseTransportOsError(error)
           sock
 
       if host.family in {AddressFamily.IPv4, AddressFamily.IPv6}:
@@ -2126,7 +2117,7 @@ proc createStreamServer*(host: TransportAddress,
         # IPV6_V6ONLY
         if sock == asyncInvalidSocket:
           setDualstack(sockres, host.family, dualstack).isOkOr:
-            discard closeFd(SocketHandle(sockres))
+            discard unregisterAndCloseFd(sockres)
             raiseTransportOsError(error)
         else:
           setDualstack(sockres, dualstack).isOkOr:
@@ -2170,6 +2161,10 @@ proc createStreamServer*(host: TransportAddress,
         if sock == asyncInvalidSocket:
           discard unregisterAndCloseFd(sockres)
         raiseTransportOsError(err)
+
+      if sock != asyncInvalidSocket:
+        register2(sock).isOkOr:
+          raiseTransportOsError(error)
 
       (sockres, laddress, flagres)
 
@@ -2297,6 +2292,14 @@ proc createStreamServer*(cbproc: StreamCallback2,
   createStreamServer(hostname, cbproc, flags, sock, backlog,
                      bufferSize, child, init, cast[pointer](udata), dualstack)
 
+proc withUserData[T](server: sink StreamServer,
+                     udata: ref T): StreamServer =
+  GC_ref(udata)
+  server.loopFuture.addCallback(
+    proc (arg: pointer) {.gcsafe, raises: [].} = GC_unref(cast[ref T](arg)),
+    cast[pointer](udata))
+  server
+
 proc createStreamServer*[T](host: TransportAddress,
                             cbproc: StreamCallback2,
                             flags: set[ServerFlags] = {},
@@ -2309,9 +2312,9 @@ proc createStreamServer*[T](host: TransportAddress,
                             dualstack = DualStackType.Auto): StreamServer {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   createStreamServer(host, cbproc, fflags, sock, backlog, bufferSize,
-                     child, init, cast[pointer](udata), dualstack)
+                     child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](host: TransportAddress,
                             cbproc: StreamCallback,
@@ -2326,9 +2329,9 @@ proc createStreamServer*[T](host: TransportAddress,
     raises: [TransportOsError],
     deprecated: "Callback must not raise exceptions, annotate with {.async: (raises: []).}".} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   createStreamServer(host, cbproc, fflags, sock, backlog, bufferSize,
-                     child, init, cast[pointer](udata), dualstack)
+                     child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](host: TransportAddress,
                             flags: set[ServerFlags] = {},
@@ -2341,9 +2344,9 @@ proc createStreamServer*[T](host: TransportAddress,
                             dualstack = DualStackType.Auto): StreamServer {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   createStreamServer(host, StreamCallback2(nil), fflags, sock, backlog, bufferSize,
-                     child, init, cast[pointer](udata), dualstack)
+                     child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](cbproc: StreamCallback2,
                             port: Port,
@@ -2361,14 +2364,14 @@ proc createStreamServer*[T](cbproc: StreamCallback2,
   ## 1. IPv6 address `::`, if IPv6 is available
   ## 2. IPv4 address `0.0.0.0`, if IPv6 is not available.
   let fflags = flags + {GCUserData}
-  GC_ref(udata)
   let hostname =
     if host.isSome():
       initTAddress(host.get(), port)
     else:
       getAutoAddress(port)
   createStreamServer(hostname, cbproc, fflags, sock, backlog,
-                     bufferSize, child, init, cast[pointer](udata), dualstack)
+                     bufferSize, child, init, cast[pointer](udata),
+                     dualstack).withUserData(udata)
 
 proc createStreamServer*[T](port: Port,
                             host: Opt[IpAddress] = Opt.none(IpAddress),
@@ -2385,7 +2388,6 @@ proc createStreamServer*[T](port: Port,
   ## 1. IPv6 address `::`, if IPv6 is available
   ## 2. IPv4 address `0.0.0.0`, if IPv6 is not available.
   let fflags = flags + {GCUserData}
-  GC_ref(udata)
   let hostname =
     if host.isSome():
       initTAddress(host.get(), port)
@@ -2393,7 +2395,7 @@ proc createStreamServer*[T](port: Port,
       getAutoAddress(port)
   createStreamServer(hostname, StreamCallback2(nil), fflags, sock,
                      backlog, bufferSize, child, init, cast[pointer](udata),
-                     dualstack)
+                     dualstack).withUserData(udata)
 
 proc getUserData*[T](server: StreamServer): T {.inline.} =
   ## Obtain user data stored in ``server`` object.
@@ -2851,11 +2853,11 @@ proc readMessage*(transp: StreamTransport,
   ## ``predicate`` callback must copy all the data from ``data`` array and
   ## return number of bytes it is going to consume.
   ## ``predicate`` callback will receive (zero-length) openArray, if transport
-  ## is at EOF.
+  ## is at EOF. readMessage() then stops regardless of the completion flag.
   readLoop("stream.transport.readMessage"):
     if len(transp.buffer) == 0:
       if transp.atEof():
-        predicate([])
+        (predicate([]).consumed, true)
       else:
         # Case, when transport's buffer is not yet filled with data.
         (0, false)
@@ -2931,6 +2933,9 @@ proc close*(transp: StreamTransport) =
         else:
           # If readStreamLoop() is running, it will be properly finished inside
           # of readStreamLoop().
+          # A pending read would make closesocket() reset the connection.
+          discard cancelIoEx(HANDLE(transp.fd),
+                             cast[POVERLAPPED](addr transp.rovl))
           closeSocket(transp.fd)
     else:
       if transp.kind == TransportKind.Pipe:

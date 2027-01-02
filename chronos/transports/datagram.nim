@@ -140,6 +140,13 @@ proc closed*(transp: DatagramTransport): bool {.inline.} =
   ## Returns ``true`` if transport in closed state.
   TransportState.Closed in transp.state
 
+proc failPendingWriteQueue(queue: var Deque[GramVector],
+                           error: ref TransportError) {.inline.} =
+  for vector in queue:
+    if not(vector.writer.finished()):
+      vector.writer.fail(error)
+  queue.reset()
+
 template setReadError(t, e: untyped) =
   (t).state.incl(ReadError)
   (t).error = getTransportOsError(e)
@@ -172,9 +179,13 @@ when defined(windows):
             if not(vector.writer.finished()):
               vector.writer.complete()
         else:
-          transp.state.incl({WritePaused, WriteError})
+          transp.state.incl(WriteError)
           if not(vector.writer.finished()):
             vector.writer.fail(getTransportOsError(err))
+      elif TransportState.Closed in transp.state:
+        transp.state.incl({WritePaused})
+        let error = getTransportUseClosedError()
+        failPendingWriteQueue(transp.queue, error)
       else:
         ## Initiation
         let vector = transp.queue.popFirst()
@@ -207,9 +218,10 @@ when defined(windows):
             transp.queue.addFirst(vector)
           else:
             transp.state.excl(WritePending)
-            transp.state.incl({WritePaused, WriteError})
+            transp.state.incl(WriteError)
             if not(vector.writer.finished()):
               vector.writer.fail(getTransportOsError(err))
+            continue
         else:
           transp.queue.addFirst(vector)
         break
@@ -247,12 +259,11 @@ when defined(windows):
           break
         else:
           transp.setReadError(err)
-          transp.state.incl(ReadPaused)
           transp.buflen = 0
           asyncSpawn transp.function(transp, remoteAddress)
       else:
         ## Initiation
-        if transp.state * {ReadEof, ReadError, TransportState.Closed} == {}:
+        if transp.state * {ReadEof, TransportState.Closed} == {}:
           transp.state.incl(ReadPending)
           let fd = SocketHandle(transp.fd)
           transp.rflag = 0
@@ -451,10 +462,6 @@ else:
     let
       transp = cast[DatagramTransport](udata)
       fd = SocketHandle(transp.fd)
-    if int(fd) == 0:
-      ## This situation can be happen, when there events present
-      ## after transport was closed.
-      return
     if TransportState.Closed in transp.state:
       transp.state.incl({ReadPaused})
     else:
@@ -472,6 +479,8 @@ else:
           case err
           of oserrno.EINTR:
             continue
+          of oserrno.EAGAIN:
+            discard
           else:
             transp.buflen = 0
             transp.setReadError(err)
@@ -484,12 +493,11 @@ else:
     let
       transp = cast[DatagramTransport](udata)
       fd = SocketHandle(transp.fd)
-    if int(fd) == 0:
-      ## This situation can be happen, when there events present
-      ## after transport was closed.
-      return
     if TransportState.Closed in transp.state:
       transp.state.incl({WritePaused})
+      if transp.queue.len > 0:
+        let error = getTransportUseClosedError()
+        failPendingWriteQueue(transp.queue, error)
     else:
       while len(transp.queue) > 0:
         let vector = transp.queue.popFirst()
@@ -561,8 +569,6 @@ else:
         res.get()
       else:
         setDescriptorBlocking(SocketHandle(sock), false).isOkOr:
-          raiseTransportOsError(error)
-        register2(sock).isOkOr:
           raiseTransportOsError(error)
         sock
 
@@ -641,6 +647,10 @@ else:
         raiseTransportOsError(err)
       res.remote = remoteAddress
 
+    if sock != asyncInvalidSocket:
+      register2(sock).isOkOr:
+        raiseTransportOsError(error)
+
     res.fd = localSock
     res.function = cbproc
     res.buffer = newSeq[byte](bufferSize)
@@ -653,8 +663,14 @@ else:
     # Start tracking transport
     trackCounter(DgramTransportTrackerName)
     if NoAutoRead notin flags:
-      let rres = res.resumeRead()
-      if rres.isErr(): raiseTransportOsError(rres.error())
+      res.resumeRead().isOkOr:
+        untrackCounter(DgramTransportTrackerName)
+        GC_unref(res)
+        if sock == asyncInvalidSocket:
+          discard unregisterAndCloseFd(localSock)
+        else:
+          discard unregister2(localSock)
+        raiseTransportOsError(error)
     res
 
 proc close*(transp: DatagramTransport) =
@@ -761,6 +777,14 @@ proc newDatagramTransport*(cbproc: DatagramCallback,
   newDatagramTransportCommon(cbproc, remote, local, sock, flags, udata, child,
                              bufSize, ttl, dualstack)
 
+proc withUserData[T](transp: sink DatagramTransport,
+                     udata: ref T): DatagramTransport =
+  GC_ref(udata)
+  transp.future.addCallback(
+    proc (arg: pointer) {.gcsafe, raises: [].} = GC_unref(cast[ref T](arg)),
+    cast[pointer](udata))
+  transp
+
 proc newDatagramTransport*[T](cbproc: DatagramCallback,
                               udata: ref T,
                               remote: TransportAddress = AnyAddress,
@@ -774,10 +798,9 @@ proc newDatagramTransport*[T](cbproc: DatagramCallback,
                              ): DatagramTransport {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport6*(cbproc: DatagramCallback,
                             remote: TransportAddress = AnyAddress6,
@@ -819,10 +842,9 @@ proc newDatagramTransport6*[T](cbproc: DatagramCallback,
                               ): DatagramTransport {.
     raises: [TransportOsError].} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport*(cbproc: UnsafeDatagramCallback,
                            remote: TransportAddress = AnyAddress,
@@ -866,10 +888,9 @@ proc newDatagramTransport*[T](cbproc: UnsafeDatagramCallback,
     raises: [TransportOsError],
     deprecated: "Callback must not raise exceptions, annotate with {.async: (raises: []).}".} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport6*(cbproc: UnsafeDatagramCallback,
                             remote: TransportAddress = AnyAddress6,
@@ -913,10 +934,9 @@ proc newDatagramTransport6*[T](cbproc: UnsafeDatagramCallback,
     raises: [TransportOsError],
     deprecated: "Callback must not raise exceptions, annotate with {.async: (raises: []).}".} =
   var fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remote, local, sock, fflags,
                              cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport*(cbproc: DatagramCallback,
                            localPort: Port,
@@ -985,10 +1005,9 @@ proc newDatagramTransport*[T](cbproc: DatagramCallback,
     (localHost, remoteHost) =
       getTransportAddresses(local, remote, localPort, remotePort)
     fflags = flags + {GCUserData}
-  GC_ref(udata)
   newDatagramTransportCommon(cbproc, remoteHost, localHost, asyncInvalidSocket,
                              fflags, cast[pointer](udata), child, bufSize, ttl,
-                             dualstack)
+                             dualstack).withUserData(udata)
 
 proc newDatagramTransport*[T](cbproc: DatagramCallback,
                               localPort: Port,

@@ -367,6 +367,22 @@ suite "Asynchronous multi-threading sync primitives test suite":
             "] to multiple threads [" & $numProcs & "] test [async -> sync]":
     threadSignalTest3(testsCount, WaitSendKind.Async, WaitSendKind.Sync)
 
+  asyncTest "ThreadSignal: Many open sockets test [sync -> sync]":
+    let maxFiles = getMaxOpenFiles()
+    var sockets: seq[AsyncFD]
+    setMaxOpenFiles(max(maxFiles, 2048))
+    for _ in 0 ..< 1024:
+      sockets.add(createAsyncSocket(Domain.AF_INET, SockType.SOCK_DGRAM,
+                                    Protocol.IPPROTO_UDP))
+    let signal = ThreadSignalPtr.new().tryGet()
+    check:
+      signal.fireSync().isOk()
+      waitSync(signal, 2.seconds).get(false)
+      signal.close().isOk()
+    for sock in sockets:
+      check unregisterAndCloseFd(sock).isOk()
+    setMaxOpenFiles(maxFiles)
+
   asyncTest "ThreadSignal: Single threaded switches [" & $testsCount &
             "] test [sync -> sync]":
     threadSignalTest4(testsCount, WaitSendKind.Sync, WaitSendKind.Sync)

@@ -108,8 +108,8 @@ const POLLRDHUP =
     cshort(0)
 
 template toPollEvents(events: set[Event]): cshort =
-  var res = cshort(POLLRDHUP)
-  if Event.Read in events: res = res or POLLIN
+  var res = cshort(0)
+  if Event.Read in events: res = res or POLLIN or POLLRDHUP
   if Event.Write in events: res = res or POLLOUT
   res
 
@@ -176,9 +176,10 @@ proc registerEvent2*[T](s: Selector[T], ev: SelectEvent,
   let
     key = SelectorKey[T](ident: ev.rfd, events: {Event.User},
                          param: 0, data: data)
+    events = {Event.Read}
 
   s.addKey(ev.rfd, key)
-  s.pollAdd(ev.rfd, {Event.Read}.toPollEvents())
+  s.pollAdd(ev.rfd, events)
   ok(ev.rfd)
 
 proc unregister2*[T](s: Selector[T], fd: cint): SelectResult[void] =
@@ -235,17 +236,19 @@ proc selectInto2*[T](s: Selector[T], timeout: int,
   verifySelectParams(timeout, -1, int(high(cint)))
 
   let
-    maxEventsCount = culong(min(len(s.pollfds), len(readyKeys)))
+    maxEventsCount = culong(len(s.pollfds))
       # Without `culong` conversion, this code could fail with RangeError
       # defect on explicit Tnfds(integer) conversion (probably related to
       # combination of nim+clang (android toolchain)).
     eventsCount =
       if maxEventsCount > 0:
-        let res = handleEintr(poll(addr(s.pollfds[0]), Tnfds(maxEventsCount),
-                              cint(timeout)))
+        let res = poll(addr(s.pollfds[0]), Tnfds(maxEventsCount), cint(timeout))
         if res < 0:
-          return err(osLastError())
-        res
+          let errorCode = osLastError()
+          if errorCode == oserrno.EINTR:
+            return ok(0)
+          return err(errorCode)
+        min(res, len(readyKeys))
       else:
         0
 
@@ -326,7 +329,8 @@ proc selectInto*[T](s: Selector[T], timeout: int,
   if res.isErr(): raiseIOSelectorsError(res.error())
   res.get()
 
-proc select*[T](s: Selector[T], timeout: int): seq[ReadyKey] =
+proc select*[T](s: Selector[T], timeout: int): seq[ReadyKey] {.
+     raises: [IOSelectorsException].} =
   let res = select2(s, timeout)
   if res.isErr(): raiseIOSelectorsError(res.error())
   res.get()

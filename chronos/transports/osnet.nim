@@ -956,6 +956,7 @@ elif defined(macosx) or defined(macos) or defined(bsd):
     var ifap: ptr IfAddrs
     let gres = getIfAddrs(addr ifap)
     if gres == 0:
+      let head = ifap
       while not isNil(ifap):
         var iface: NetworkInterface
         var ifaddress: InterfaceAddress
@@ -1009,7 +1010,7 @@ elif defined(macosx) or defined(macos) or defined(bsd):
         ifap = ifap.ifa_next
 
       sort(res, cmp)
-      freeIfAddrs(ifap)
+      freeIfAddrs(head)
     res
 
   proc sasize(data: openArray[byte]): int =
@@ -1113,6 +1114,7 @@ elif defined(haiku):
     var ifap: ptr IfAddrs
     let gres = getIfAddrs(addr ifap)
     if gres == 0:
+      let head = ifap
       while not isNil(ifap):
         var iface: NetworkInterface
         var ifaddress: InterfaceAddress
@@ -1154,7 +1156,7 @@ elif defined(haiku):
         ifap = ifap.ifa_next
 
       sort(res, cmp)
-      freeIfAddrs(ifap)
+      freeIfAddrs(head)
     res
 
   proc sasize(data: openArray[byte]): int =
