@@ -7,6 +7,8 @@
 #              MIT license (LICENSE-MIT)
 import unittest2
 import ../chronos/transports/[osnet, ipnet]
+when defined(linux):
+  import ../chronos/osdefs
 
 {.used.}
 
@@ -666,6 +668,18 @@ suite "Network utilities test suite":
       route.source.isUnspecified() == false
       route.dest.isUnspecified() == false
       route.ifIndex != 0
+
+  when defined(linux):
+    test "getInterfaces() and getBestRoute() with PID taken as netlink port ID":
+      var address = Sockaddr_nl(
+        family: cushort(AF_NETLINK), pid: uint32(osdefs.getpid()))
+      let sock = osdefs.socket(AF_NETLINK, osdefs.SOCK_DGRAM, NETLINK_ROUTE)
+      check:
+        osdefs.bindSocket(sock, cast[ptr SockAddr](addr address),
+                          SockLen(sizeof(address))) == 0
+        len(getInterfaces()) > 0
+        getBestRoute(initTAddress("8.8.8.8:0")).ifIndex != 0
+        osdefs.close(sock) == 0
 
   test "TransportAddress arithmetic operations test (add)":
     block:
