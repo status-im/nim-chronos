@@ -2854,11 +2854,11 @@ proc readMessage*(transp: StreamTransport,
   ## ``predicate`` callback must copy all the data from ``data`` array and
   ## return number of bytes it is going to consume.
   ## ``predicate`` callback will receive (zero-length) openArray, if transport
-  ## is at EOF.
+  ## is at EOF. readMessage() then stops regardless of the completion flag.
   readLoop("stream.transport.readMessage"):
     if len(transp.buffer) == 0:
       if transp.atEof():
-        predicate([])
+        (predicate([]).consumed, true)
       else:
         # Case, when transport's buffer is not yet filled with data.
         (0, false)
