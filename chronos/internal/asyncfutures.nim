@@ -62,6 +62,9 @@ type
 
   SomeFuture = Future|InternalRaisesFuture
 
+  CancelAttempt {.pure.} = enum
+    Delivered, FinishedLeaf, PendingLeaf
+
 func raiseFuturePendingError(fut: FutureBase) {.
     noinline, noreturn, raises: FuturePendingError.} =
   raise (ref FuturePendingError)(msg: "Future is still pending", future: fut)
@@ -258,7 +261,7 @@ proc cancelAndSchedule(future: FutureBase, loc: ptr SrcLoc) =
 template cancelAndSchedule*(future: FutureBase) =
   cancelAndSchedule(future, getSrcLocation())
 
-proc tryCancel(future: FutureBase, loc: ptr SrcLoc): bool =
+proc attemptCancel(future: FutureBase, loc: ptr SrcLoc): CancelAttempt =
   ## Perform an attempt to cancel ``future``.
   ##
   ## NOTE: This procedure does not guarantee that cancellation will actually
@@ -269,14 +272,14 @@ proc tryCancel(future: FutureBase, loc: ptr SrcLoc): bool =
   ## this process procedure iterates through all non-finished ``future``
   ## descendents and tries to find the last one. If last descendent is still
   ## pending it will become cancelled and process will be initiated. In such
-  ## case this procedure returns ``true``.
+  ## case this procedure returns ``CancelAttempt.Delivered``.
   ##
-  ## If last descendent future is not pending, this procedure will be unable to
-  ## initiate cancellation process and so it returns ``false``.
+  ## Otherwise distinguish a finished leaf whose parent can resume from a
+  ## pending leaf that owns its cancellation schedule.
   if future.cancelled():
-    return true
+    return CancelAttempt.Delivered
   if future.finished():
-    return false
+    return CancelAttempt.FinishedLeaf
 
   if not(isNil(future.internalChild)):
     # If you hit this assertion, you should have used the `CancelledError`
@@ -285,13 +288,21 @@ proc tryCancel(future: FutureBase, loc: ptr SrcLoc): bool =
       doAssert isNil(future.internalCancelcb),
         "futures returned from `{.async.}` functions must not use " &
         "`cancelCallback`"
-    tryCancel(future.internalChild, loc)
+    attemptCancel(future.internalChild, loc)
   else:
     if not(isNil(future.internalCancelcb)):
       future.internalCancelcb(cast[pointer](future))
     if FutureFlag.OwnCancelSchedule notin future.internalFlags:
       cancelAndSchedule(future, loc)
-    future.cancelled()
+    if future.cancelled():
+      CancelAttempt.Delivered
+    elif future.finished():
+      CancelAttempt.FinishedLeaf
+    else:
+      CancelAttempt.PendingLeaf
+
+proc tryCancel(future: FutureBase, loc: ptr SrcLoc): bool =
+  attemptCancel(future, loc) == CancelAttempt.Delivered
 
 template tryCancel*(future: FutureBase): bool =
   tryCancel(future, getSrcLocation())
@@ -782,16 +793,22 @@ proc cancelSoon(future: FutureBase, aftercb: CallbackFunc, udata: pointer,
   ## NOTE: Compared to the `tryCancel()` call, this procedure call guarantees
   ## that ``future``will be finished (completed with value, failed or cancelled)
   ## as quickly as possible.
-  proc checktick(udata: pointer) {.gcsafe, raises: [].} =
-    # We trying to cancel Future on more time, and if `cancel()` succeeds we
-    # return early.
-    if tryCancel(future, loc):
+  proc retryCancel(udata: pointer) {.gcsafe, raises: [].} =
+    if future.finished():
       return
-    # Cancellation signal was not delivered, so we trying to deliver it one
-    # more time after one tick. But we need to check situation when child
-    # future was finished but our completion callback is not yet invoked.
-    if not(future.finished()):
-      internalCallTick(checktick)
+    case attemptCancel(future, loc)
+    of CancelAttempt.Delivered:
+      discard
+    of CancelAttempt.FinishedLeaf:
+      # The await chain can advance without another I/O event. Make sure
+      # the next retry does not sleep in the selector.
+      if not future.finished():
+        callSoon(retryCancel)
+    of CancelAttempt.PendingLeaf:
+      # The leaf owns its cancellation and still needs to make progress.
+      # Retry after a normal poll instead of keeping the dispatcher spinning.
+      if not future.finished():
+        internalCallTick(retryCancel)
 
   proc continuation(udata: pointer) {.gcsafe.} =
     # We do not use `callSoon` here because we was just scheduled from `poll()`.
@@ -807,13 +824,7 @@ proc cancelSoon(future: FutureBase, aftercb: CallbackFunc, udata: pointer,
     return
 
   future.addCallback(continuation)
-  # Initiate cancellation process.
-  if not(tryCancel(future, loc)):
-    # Cancellation signal was not delivered, so we trying to deliver it one
-    # more time after async tick. But we need to check case, when future was
-    # finished but our completion callback is not yet invoked.
-    if not(future.finished()):
-      internalCallTick(checktick)
+  retryCancel(nil)
 
 template cancelSoon*(fut: FutureBase, cb: CallbackFunc, udata: pointer) =
   cancelSoon(fut, cb, udata, getSrcLocation())
