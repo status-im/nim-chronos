@@ -21,7 +21,6 @@
 {.push raises: [].}
 
 import stew/ptrops
-import std/sequtils
 import
   bearssl/[brssl, ec, errors, pem, rsa, ssl, x509],
   bearssl/certs/cacert
@@ -560,7 +559,8 @@ proc newTLSClientAsyncStream*(
 
   if alpnProtocols.len > 0:
     res.alpnProtos = @alpnProtocols
-    res.alpnProtosC = res.alpnProtos.mapIt(cstring(it))
+    for i in 0 ..< res.alpnProtos.len:
+      res.alpnProtosC.add(cstring(res.alpnProtos[i]))
 
     sslEngineSetProtocolNames(res.ccontext.eng, addr res.alpnProtosC[0],
                               uint(res.alpnProtosC.len))
@@ -668,7 +668,8 @@ proc newTLSServerAsyncStream*(rsource: AsyncStreamReader,
 
   if alpnProtocols.len > 0:
     res.alpnProtos = @alpnProtocols
-    res.alpnProtosC = res.alpnProtos.mapIt(cstring(it))
+    for i in 0 ..< res.alpnProtos.len:
+      res.alpnProtosC.add(cstring(res.alpnProtos[i]))
 
     sslEngineSetProtocolNames(res.scontext.eng, addr res.alpnProtosC[0],
                               uint(res.alpnProtosC.len))

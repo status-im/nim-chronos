@@ -5,6 +5,7 @@
 #              Licensed under either of
 #  Apache License, version 2.0, (LICENSE-APACHEv2)
 #              MIT license (LICENSE-MIT)
+import std/strutils
 import unittest2
 import bearssl/[blockx, ssl, x509]
 import stew/byteutils
@@ -1433,7 +1434,7 @@ suite "AsyncStream/TLSStream":
         var reader = newAsyncStreamReader(transp)
         var writer = newAsyncStreamWriter(transp)
         var sstream = newTLSServerAsyncStream(reader, writer, key, cert,
-          alpnProtocols = ["h2", "http/1.1"])
+          alpnProtocols = "h2,http/1.1".split(","))
         await handshake(sstream)
         serverAlpn = getSelectedAlpnProtocol(sstream)
         await sstream.writer.write(serverAlpn & "\r\n")
@@ -1456,7 +1457,7 @@ suite "AsyncStream/TLSStream":
     var creader = newAsyncStreamReader(conn)
     var cwriter = newAsyncStreamWriter(conn)
     var cstream = newTLSClientAsyncStream(creader, cwriter, "",
-      flags = flags, alpnProtocols = ["h2", "http/1.1"])
+      flags = flags, alpnProtocols = "h2,http/1.1".split(","))
     await handshake(cstream)
     let clientAlpn = getSelectedAlpnProtocol(cstream)
     let res = await cstream.reader.read()
