@@ -651,11 +651,13 @@ proc selectInto2*[T](s: Selector[T], timeout: int,
         if maxNewEventsCount > s.queueEvents.len:
           s.queueEvents.setLen(maxNewEventsCount)
 
-        let res = handleEintr(epoll_wait(s.epollFd, addr(s.queueEvents[0]),
-                                         cint(maxNewEventsCount),
-                                         cint(timeout)))
+        let res = epoll_wait(s.epollFd, addr(s.queueEvents[0]),
+                             cint(maxNewEventsCount), cint(timeout))
         if res < 0:
-          return err(osLastError())
+          let errorCode = osLastError()
+          if errorCode == oserrno.EINTR:
+            return ok(0)
+          return err(errorCode)
         res
       else:
         0
